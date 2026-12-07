@@ -1,0 +1,454 @@
+"""Webbappen och REST-API:t (FastAPI). MCP-servern monteras på /mcp."""
+from __future__ import annotations
+import contextlib, json, mimetypes
+from pathlib import Path
+from fastapi import FastAPI, HTTPException, Request, Depends, UploadFile, File, Form
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from .config import ensure_home, HOME, WEB_DIR, load_settings, save_settings, set_key, keys_status, users, get_key
+from . import workspace as W, jobs, tasks, knowledge as K, publish as PUB, service as S
+from . import providers as P
+from .mcp_server import server as mcp_server
+
+ensure_home()
+mcp_app = mcp_server.streamable_http_app(streamable_http_path="/", stateless_http=True, json_response=True, host="0.0.0.0")
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with mcp_server.session_manager.run():
+        yield
+
+
+app = FastAPI(title="Studio", lifespan=lifespan)
+
+
+# ---------- auth: ägartoken i users.json (tom token = öppet, för lokal körning) ----------
+def _tokens() -> dict[str, str]:
+    return {u["token"]: name for name, u in users().items() if u.get("token")}
+
+
+def auth(request: Request) -> str:
+    toks = _tokens()
+    if not toks:
+        return "owner"
+    t = request.headers.get("authorization", "").removeprefix("Bearer ").strip() or request.query_params.get("token", "") or request.cookies.get("studio_token", "")
+    if t in toks:
+        return toks[t]
+    raise HTTPException(401, "token saknas eller fel")
+
+
+class MCPAuth:
+    """ASGI-skal som kräver samma token för /mcp."""
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path", "") in ("", "/mcp"):
+            scope = dict(scope, path="/")  # /mcp utan avslutande snedstreck ska fungera utan redirect
+        if scope["type"] == "http" and _tokens():
+            hdrs = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
+            t = hdrs.get("authorization", "").removeprefix("Bearer ").strip()
+            if t not in _tokens():
+                from urllib.parse import parse_qs
+                q = parse_qs(scope.get("query_string", b"").decode())
+                if not (q.get("token") and q["token"][0] in _tokens()):
+                    await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
+                    return
+        await self.inner(scope, receive, send)
+
+
+app.mount("/mcp", MCPAuth(mcp_app))
+
+
+@app.middleware("http")
+async def _mcp_slash(request: Request, call_next):
+    if request.scope.get("path") == "/mcp":
+        request.scope["path"] = "/mcp/"
+        request.scope["raw_path"] = b"/mcp/"
+    return await call_next(request)
+
+
+def err(e: Exception):
+    code = 404 if isinstance(e, (FileNotFoundError, KeyError)) else 400
+    raise HTTPException(code, str(e))
+
+
+# ---------- grund ----------
+@app.get("/api/me")
+def me(user: str = Depends(auth)):
+    return S.whoami(user)
+
+
+@app.get("/api/settings")
+def get_settings(user: str = Depends(auth)):
+    return S.settings_public()
+
+
+@app.put("/api/settings")
+def put_settings(body: dict, user: str = Depends(auth)):
+    s = load_settings()
+    for k, v in body.items():
+        if k in ("nycklar", "leverantorer", "home"):
+            continue
+        s[k] = v
+    save_settings(s)
+    return S.settings_public()
+
+
+class KeyBody(BaseModel):
+    namn: str
+    varde: str
+
+
+@app.put("/api/keys")
+def put_key(b: KeyBody, user: str = Depends(auth)):
+    if users().get(user, {}).get("role", "owner") != "owner":
+        raise HTTPException(403, "bara ägaren ändrar nycklar")
+    set_key(b.namn, b.varde)
+    return keys_status()
+
+
+@app.get("/api/credits")
+def credits(user: str = Depends(auth)):
+    return S.credits()
+
+
+@app.get("/api/voices")
+def voices(user: str = Depends(auth)):
+    from .video.voices import list_voices
+    return list_voices()
+
+
+@app.get("/api/i18n/{lang}")
+def i18n(lang: str):
+    p = WEB_DIR / "i18n" / f"{lang}.json"
+    if not p.exists():
+        p = WEB_DIR / "i18n" / "sv.json"
+    return json.loads(p.read_text())
+
+
+# ---------- batcher ----------
+@app.get("/api/batches")
+def batches(lab: str = "video", sok: str = "", max_antal: int = 100, user: str = Depends(auth)):
+    return W.list_batches(lab, sok, max_antal)
+
+
+class NewBatch(BaseModel):
+    tagg: str
+    kod: str = ""
+    lab: str = "video"
+    brief: str = ""
+
+
+@app.post("/api/batches")
+def new_batch(b: NewBatch, user: str = Depends(auth)):
+    try:
+        return W.create_batch(b.kod or W.next_batch_kod(b.tagg), b.lab, b.brief)
+    except Exception as e:
+        err(e)
+
+
+@app.get("/api/batches/{lab}/{kod}")
+def batch(lab: str, kod: str, user: str = Depends(auth)):
+    try:
+        return W.batch_state(kod, lab)
+    except Exception as e:
+        err(e)
+
+
+@app.delete("/api/batches/{lab}/{kod}")
+def del_batch(lab: str, kod: str, user: str = Depends(auth)):
+    try:
+        return W.delete_batch(kod, lab)
+    except Exception as e:
+        err(e)
+
+
+@app.get("/api/batches/{lab}/{kod}/file")
+def get_file(lab: str, kod: str, fil: str, user: str = Depends(auth)):
+    try:
+        return {"fil": fil, "innehall": W.read_file(kod, fil, lab)}
+    except Exception as e:
+        err(e)
+
+
+class FileBody(BaseModel):
+    fil: str
+    innehall: str
+
+
+@app.put("/api/batches/{lab}/{kod}/file")
+def put_file(lab: str, kod: str, b: FileBody, user: str = Depends(auth)):
+    try:
+        return W.write_file(kod, b.fil, b.innehall, lab)
+    except Exception as e:
+        err(e)
+
+
+@app.post("/api/batches/{lab}/{kod}/upload")
+async def upload(lab: str, kod: str, mapp: str = Form("raw"), files: list[UploadFile] = File(...), user: str = Depends(auth)):
+    d = W.batch_dir(kod, lab)
+    target = (d / mapp).resolve()
+    if d.resolve() not in target.parents and target != d.resolve():
+        raise HTTPException(400, "ogiltig mapp")
+    target.mkdir(parents=True, exist_ok=True)
+    out = []
+    for f in files:
+        name = Path(f.filename).name
+        with (target / name).open("wb") as fh:
+            while chunk := await f.read(1 << 20):
+                fh.write(chunk)
+        out.append(f"{mapp}/{name}")
+    W.write_laget(kod, lab)
+    return {"ok": True, "filer": out}
+
+
+@app.get("/media/{lab}/{kod}/{path:path}")
+def media(lab: str, kod: str, path: str, user: str = Depends(auth)):
+    try:
+        d = W.batch_dir(kod, lab)
+    except Exception as e:
+        err(e)
+    p = (d / path).resolve()
+    if d.resolve() not in p.parents or not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p, media_type=mimetypes.guess_type(p.name)[0] or "application/octet-stream")
+
+
+@app.get("/media-pub/{kod}/{path:path}")
+def media_pub(kod: str, path: str, user: str = Depends(auth)):
+    p = (HOME / "publicerat" / kod / path).resolve()
+    if (HOME / "publicerat").resolve() not in p.parents or not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+class NoteBody(BaseModel):
+    fil: str
+    text: str
+    sekund: float = 0
+    x: float | None = None
+    y: float | None = None
+
+
+@app.post("/api/batches/{lab}/{kod}/notes")
+def add_note(lab: str, kod: str, b: NoteBody, user: str = Depends(auth)):
+    try:
+        return W.add_note(kod, b.fil, b.text, lab, b.sekund, b.x, b.y, av=user)
+    except Exception as e:
+        err(e)
+
+
+class NotePatch(BaseModel):
+    status: str = ""
+    text: str = ""
+    svar: str = ""
+    rule: str | None = None
+
+
+@app.patch("/api/batches/{lab}/{kod}/notes/{nid}")
+def patch_note(lab: str, kod: str, nid: str, b: NotePatch, user: str = Depends(auth)):
+    try:
+        return W.update_note(kod, nid, lab, b.status, b.text, b.svar, av=user, rule=b.rule)
+    except Exception as e:
+        err(e)
+
+
+class ApproveBody(BaseModel):
+    fil: str
+    godkand: bool = True
+
+
+@app.post("/api/batches/{lab}/{kod}/approve")
+def approve(lab: str, kod: str, b: ApproveBody, user: str = Depends(auth)):
+    try:
+        return W.approve(kod, b.fil, b.godkand, lab, av=user)
+    except Exception as e:
+        err(e)
+
+
+@app.post("/api/batches/{lab}/{kod}/publish")
+def publish(lab: str, kod: str, user: str = Depends(auth)):
+    try:
+        return PUB.queue(kod, lab, av=user)
+    except Exception as e:
+        err(e)
+
+
+class ApplyBody(BaseModel):
+    godkann_kostnad: bool = False
+
+
+@app.post("/api/batches/{lab}/{kod}/apply-notes")
+def apply_notes(lab: str, kod: str, b: ApplyBody, user: str = Depends(auth)):
+    try:
+        return S.gor_anteckningarna(kod, lab, b.godkann_kostnad, av=user)
+    except Exception as e:
+        err(e)
+
+
+class ProdBody(BaseModel):
+    steg: str
+    argument: list[str] = []
+    godkann_kostnad: bool = False
+
+
+@app.post("/api/batches/{lab}/{kod}/produktion")
+def produktion(lab: str, kod: str, b: ProdBody, user: str = Depends(auth)):
+    try:
+        return S.produktion(kod, b.steg, b.argument, lab, b.godkann_kostnad)
+    except Exception as e:
+        err(e)
+
+
+@app.get("/api/steg")
+def steg(user: str = Depends(auth)):
+    return S.produktion("", "")
+
+
+# ---------- jobb och uppgifter ----------
+@app.get("/api/jobs")
+def list_jobs(kod: str = "", user: str = Depends(auth)):
+    return {"kors_nu": jobs.running(), "senaste": jobs.list_jobs(15, kod)}
+
+
+@app.get("/api/jobs/{jid}")
+def get_job(jid: str, rader: int = 60, user: str = Depends(auth)):
+    j = jobs.get(jid)
+    if not j:
+        raise HTTPException(404)
+    return {**j, "logg": jobs.log_tail(jid, rader)}
+
+
+@app.post("/api/jobs/{jid}/stop")
+def stop_job(jid: str, user: str = Depends(auth)):
+    return jobs.stop(jid)
+
+
+class TaskBody(BaseModel):
+    uppgift: str
+    skill: str = ""
+    kod: str = ""
+    lab: str = "video"
+    modell: str = "opus"
+    godkann_kostnad: bool = False
+    fortsatt: str = ""
+
+
+@app.get("/api/tasks")
+def list_tasks(user: str = Depends(auth)):
+    return tasks.recent(15)
+
+
+@app.post("/api/tasks")
+def new_task(b: TaskBody, user: str = Depends(auth)):
+    return tasks.run(b.uppgift, b.skill, b.kod, b.lab, b.modell, b.godkann_kostnad, b.fortsatt)
+
+
+@app.get("/api/tasks/{tid}")
+def get_task(tid: str, user: str = Depends(auth)):
+    t = tasks.get(tid)
+    if not t:
+        raise HTTPException(404)
+    return t
+
+
+@app.post("/api/tasks/{tid}/stop")
+def stop_task(tid: str, user: str = Depends(auth)):
+    return tasks.stop(tid)
+
+
+# ---------- kunskap ----------
+@app.get("/api/knowledge")
+def knowledge(tagg: str = "", user: str = Depends(auth)):
+    m = K.map_of_knowledge(tagg)
+    m.pop("husregler", None)
+    return m
+
+
+@app.get("/api/knowledge/rules/{vilken}")
+def get_rule(vilken: str, user: str = Depends(auth)):
+    return {"vilken": vilken, "text": K.rules(vilken)}
+
+
+class TextBody(BaseModel):
+    text: str
+
+
+@app.put("/api/knowledge/rules/{vilken}")
+def put_rule(vilken: str, b: TextBody, user: str = Depends(auth)):
+    return {"fil": K.write_rule(vilken, b.text)}
+
+
+@app.get("/api/knowledge/skills/{namn}")
+def get_skill(namn: str, fil: str = "SKILL.md", user: str = Depends(auth)):
+    return {"namn": namn, "fil": fil, "text": K.read_skill(namn, fil)}
+
+
+@app.put("/api/knowledge/skills/{namn}")
+def put_skill(namn: str, b: TextBody, fil: str = "SKILL.md", user: str = Depends(auth)):
+    p = (HOME / "skills" / namn / fil).resolve()
+    if (HOME / "skills").resolve() not in p.parents:
+        raise HTTPException(400)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(b.text)
+    return {"ok": True}
+
+
+@app.get("/api/knowledge/products/{tagg}")
+def get_product(tagg: str, user: str = Depends(auth)):
+    return {"tagg": tagg, "text": K.read_product(tagg)}
+
+
+class ProductBody(BaseModel):
+    brand: str
+    text: str
+
+
+@app.put("/api/knowledge/products/{tagg}")
+def put_product(tagg: str, b: ProductBody, user: str = Depends(auth)):
+    p = HOME / "produkter" / f"{tagg}-{b.brand}.md"
+    p.write_text(b.text)
+    return {"ok": True, "fil": p.name}
+
+
+@app.get("/api/knowledge/research/{tagg}")
+def get_research(tagg: str, fil: str = "", user: str = Depends(auth)):
+    return {"text": K.read_research(tagg, fil)} if fil else {"filer": K.list_research(tagg)}
+
+
+class ResearchBody(BaseModel):
+    fil: str
+    text: str
+
+
+@app.put("/api/knowledge/research/{tagg}")
+def put_research(tagg: str, b: ResearchBody, user: str = Depends(auth)):
+    p = (HOME / "research" / tagg / b.fil).resolve()
+    if (HOME / "research").resolve() not in p.parents:
+        raise HTTPException(400)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(b.text)
+    return {"ok": True}
+
+
+@app.get("/api/knowledge/search")
+def search(ord: str, user: str = Depends(auth)):
+    return K.search(ord)
+
+
+@app.get("/api/knowledge/gold")
+def gold(tagg: str = "", fil: str = "", user: str = Depends(auth)):
+    r = K.gold(tagg, fil)
+    return {"text": r} if isinstance(r, str) else {"filer": r}
+
+
+# ---------- webben ----------
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return (WEB_DIR / "index.html").read_text()
+
+
+app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.env
+.work/
+*.egg-info/
+.venv/
+node_modules/

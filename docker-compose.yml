@@ -1,0 +1,8 @@
+services:
+  studio:
+    build: .
+    ports: ["8766:8766"]
+    volumes: ["./data:/data"]
+    environment:
+      - STUDIO_TOKEN=${STUDIO_TOKEN:-}
+    restart: unless-stopped

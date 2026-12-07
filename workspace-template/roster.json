@@ -1,0 +1,3 @@
+{
+  "default": {"provider": "elevenlabs", "voice": "", "lang": "sv", "kommentar": "Sätt voice till ett röst-id från ElevenLabs (Inställningar → Credits visar inte röster; kör python -m studio.video.voices list)"}
+}
