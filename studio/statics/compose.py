@@ -41,7 +41,10 @@ def compose(photo: str | Path, out: str | Path, headline: str = "", body: str = 
     if mode == "photo":
         canvas = _cover(src, W, H)
     elif mode == "panel":
-        ph = int(H * float(L["photo_h"]))
+        footer_h = 70 if L.get("footer") else 0
+        need = (len(hl_lines) * hl_font.size * 1.08 + (len(body_lines) * body_font.size * 1.25 + 14 if body_lines else 0)
+                + L["pad"] * 1.2 + footer_h)
+        ph = min(int(H * float(L["photo_h"])), int(H - need))  # fotot krymper om texten inte får plats
         canvas.paste(_cover(src, W, ph), (0, 0))
         y = ph + L["pad"] * 0.6
         y = _draw_lines(d, hl_lines, hl_font, L["pad"], y, L["color"], 1.08)
@@ -49,7 +52,7 @@ def compose(photo: str | Path, out: str | Path, headline: str = "", body: str = 
             y = _draw_lines(d, body_lines, body_font, L["pad"], y + 14, L["color"], 1.25)
         if L.get("footer"):
             f = find_font(L.get("font_body", "Inter-Medium"), 30)
-            d.text(((W - d.textlength(L["footer"], font=f)) / 2, H - 50), L["footer"], font=f, fill=L["accent"])
+            d.text(((W - d.textlength(L["footer"], font=f)) / 2, H - 52), L["footer"], font=f, fill=L["accent"])
     elif mode == "story":
         canvas = _cover(src, W, H)
         d = ImageDraw.Draw(canvas)
@@ -70,9 +73,10 @@ def compose(photo: str | Path, out: str | Path, headline: str = "", body: str = 
         canvas = _cover(src, W, H)
         shade = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         sd = ImageDraw.Draw(shade)
-        for i in range(0, int(H * 0.45)):
-            a = int(170 * (i / (H * 0.45)) ** 1.5)
-            sd.line([(0, H - i), (W, H - i)], fill=(0, 0, 0, a))
+        band = int(H * 0.5)
+        for i in range(0, band):  # mörkast längst ner, tonar ut uppåt
+            a = int(180 * (1 - i / band) ** 1.6)
+            sd.line([(0, H - 1 - i), (W, H - 1 - i)], fill=(0, 0, 0, a))
         canvas = Image.alpha_composite(canvas.convert("RGBA"), shade).convert("RGB")
         d = ImageDraw.Draw(canvas)
         y = H - L["pad"] - (len(hl_lines) * hl_font.size * 1.08) - (len(body_lines) * body_font.size * 1.25 + 20 if body_lines else 0)
