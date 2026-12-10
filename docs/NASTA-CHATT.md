@@ -25,3 +25,6 @@ Läs först: `docs/RITNING.md` (hur studion ska se ut och fungera, byggt från A
 1. Ahmad uppdaterar servern och testar Create. Rätta fel som dyker upp (Kie-svar, Gemini-modellnamn, ElevenLabs röstdesign-endpoint).
 2. Kvar att bygga: Mine (TikTok-mining/import av kreatörskonto), Edit-tidslinjen i webben, Headquarters-korten (Meta Ads, Shopify), Swap static, läppsynk i Translations.
 3. Sedan: Ahmad bestämmer när G Studio kan stängas av.
+
+## Kie-dokumentation
+Kies API-dokument (createTask/recordInfo, filuppladdning, credits, Seedance 2.5/2 fast) ligger sparade i `docs/kie/`. Fler modeller: hämta `https://docs.kie.ai/market/<modell>.md`.
