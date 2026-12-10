@@ -52,3 +52,29 @@ Höger panel Anteckningar · V02: "Ny anteckning vid 0:00.0 i V02 v1", textarea 
 2. Characters (karaktärsark via Nano Banana, röstförslag via ElevenLabs), Rooms (egna foton, bildruta ur film, livsstilsbilder), Catalog (import från produktsida, produktark).
 3. Mine/Library (TikTok-import via yt-dlp + Gemini som klipper moment och sätter swap-betyg; sökning kräver en tjänst som ScrapeCreators eller TikTok-API).
 4. Edit (tidslinje i webben ovanpå edit.json), Translations-sidan, Publish-sidan, Headquarters-korten, Personas från research.
+
+---
+
+## Byggt 2026-12-10: Create, Review, Translations, Publish + generering (status)
+
+**Create → Swap video** (`#produce/create`): 1 Välj klippet (Library, egen video, länk) + från/till sekund · 2 Vad ska ändras (fritext, snabbval, Person/Miljö/Produkt från korten) · 3 Resultat.
+Nederkant: modell (Seedance 2 Mini 720p rekommenderad, Fast, 2, 2.5), längd (Test 4 s … 15 s), pris i credits/USD, **Skapa och tolka**.
+Flödet på servern (`studio/video/swap.py`, filer i `edits/<KOD>/swaps/<id>/`):
+1. `klipp` ffmpeg: 4–15 s, max 720p, första bildrutan `frame.jpg` (gratis)
+2. `tolka` Gemini ser klippet (JSON: shot, kamera, handling, person, miljö, produkt, tal, text) → textmodellen skriver planen Person/Miljö/Produkt/Står kvar + `prompt_startbild` + `prompt_video` (engelska). Planen går att ändra i swap-vyn innan körning.
+3. `startbild` Nano Banana 3 (2K, 6 credits): frame + karaktärens, rummets och produktens referensbilder.
+4. `video` Seedance: `first_frame_url` = startbilden, `reference_video_urls` = originalklippet (rörelsen), `reference_image_urls` = produktfoton + ansikte. Seedance 2.5 kan inte kombinera startbild med referenser: då skickas startbilden som första referensbild.
+5. `qa` Gemini: poäng 1–10, fel (händer, produkt, logga, text). Resultatet kopieras till `raw/swap_<id>.mp4` och hamnar i **Review**.
+Kostnad: uppskattning från Kies prislista (1 credit = 0,005 USD), verklig kostnad per körning skrivs till `kostnader.jsonl` och rättar nästa uppskattning. Kör kräver ja (knappen Kör / `godkann_kostnad=True`).
+
+**Review** (`#produce/review`): TYP Allt/Swappar/Characters/Rooms/Catalog · STATUS Att granska/Godkända/Avböjda · ✓/✕ · "n av N granskade".
+**Translations**: batch + språk (flera körs ett i taget) + röst → `oversatt`-steget per språk, resultatet som ny batch `<KOD>-<språk>`.
+**Publish**: Klara att publicera · I kön (avbryt) · Publicerade.
+**Characters**: NY KARAKTÄR (beskrivning + valfri ansiktsreferens) → textmodellen skriver exakt beskrivning → Nano Banana 3 gör ark (3 paneler) + ansikte (≈10 credits) → status utkast → Godkänn/Gör om. Röstförslag A/B/C (ElevenLabs röstdesign), Välj → sparas på ElevenLabs-kontot + `roster.json` (röst-id på kortet).
+**Rooms**: egna foton (gratis, ett rum per foto), bildruta ur video i en batch (gratis), generera från beskrivning (6 credits). Catalog ⌂ = produktbild blir rum.
+**Catalog**: Importera från länk (Shopify `/products/<handle>.json`, annars og:/JSON-LD): bilder, namn, pris, text; produktprofil skrivs om ingen finns. Produktark (▦, 6 credits) = produkten runt om från de riktiga fotona.
+**Personas**: knappen skickar uppgiften till Claude som skriver `research/<TAGG>/personas.json`.
+
+MCP-verktyg (för Claude i chatten): `swap_ny`, `swap_tolka`, `swap_lage`, `swap_andra`, `swap_kor(godkann_kostnad)`, `modeller`, `kort`, `generera_karaktar`, `rostforslag`, `importera_produkt`, `granskning`.
+
+Kvar att bygga: Mine (TikTok-mining, importera kreatörskonto), Edit-tidslinjen i webben, Headquarters-korten (Meta Ads, Shopify), Swap static med Nano Banana, läppsynk i Translations.

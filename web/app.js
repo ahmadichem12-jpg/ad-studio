@@ -48,7 +48,7 @@ function nav() {
   const h = location.hash || '#hq';
   const todo = todoCount();
   const items = [
-    ['#hq', '⌂', t('nav.hq')], ['#lab/video', '✎', t('nav.editing')], ['#todo', '☑', t('nav.todo'), todo], ['#produce', '▣', t('nav.produce')],
+    ['#hq', '⌂', t('nav.hq')], ['#lab/video', '✎', t('nav.editing')], ['#todo', '☑', t('nav.todo'), todo], ['grp:produce', '▣', t('nav.produce')], ['#produce/create', '', 'Create', 0, 1], ['#produce/edit', '', 'Edit', 0, 1], ['#produce/review', '', 'Review', 0, 1], ['#produce/translations', '', 'Translations', 0, 1], ['#produce/publish', '', 'Publish', 0, 1],
     ['grp:swaps', '⇄', 'Swaps'], ['#swaps/library', '', 'Library', 0, 1], ['#swaps/mine', '', 'Mine', 0, 1], ['#swaps/characters', '', 'Characters', 0, 1], ['#swaps/rooms', '', 'Rooms', 0, 1],
     ['grp:brand', '◆', 'Brand'], ['#brand/catalog', '', 'Catalog', 0, 1], ['#brand/personas', '', 'Personas', 0, 1], ['#knowledge', '', t('knowledge'), 0, 1],
     ['#keys', '⚿', t('nav.keys')]];
@@ -66,7 +66,7 @@ async function refreshData() {
   brandCard(); nav(); statusBar();
 }
 function statusBar() {
-  const running = JOBS.kors_nu.filter(j => !BRAND || (j.kod || '').startsWith(BRAND + '-'));
+  const running = JOBS.kors_nu.filter(j => !BRAND || !j.kod || (j.kod || '').startsWith(BRAND + '-'));
   const queued = BATCHES.video.concat(BATCHES.static).filter(b => inBrand(b) && b.publicering && b.publicering.status === 'queued');
   const n = running.length + queued.length;
   $('#jobbar .dot').className = 'dot' + (JOBS.kors_nu.length ? ' on' : '');
@@ -300,7 +300,7 @@ async function swapsView(part) {
   const items = part === 'mine' ? all.filter(x => x.godkand) : all;
   $('#content').innerHTML = `<div class="row top"><div><h2>${part === 'mine' ? 'Mine' : 'Library'}</h2><span class="muted">${part === 'mine' ? t('swaps_mine_sub') : t('swaps_library_sub')}</span></div><div class="row"><button class="primary" id="newswap">⇄ ${t('new_swap')}</button></div></div>
     <div class="gallery">${items.map(x => `<a class="g" href="#lab/video/${x.tagg}/${x.kod}"><video src="/media/video/${x.kod}/Exports/${x.fil}${TOKEN ? '?token=' + encodeURIComponent(TOKEN) : ''}" muted preload="metadata" onmouseenter="this.play()" onmouseleave="this.pause()"></video><div class="cap"><b>${x.kod} · ${x.variant} v${x.version}</b>${x.godkand ? '✓ ' + t('approved_short') + ' · ' : ''}${fmt(x.andrad)}</div></a>`).join('') || `<div class="muted">${t('nothing_yet')}</div>`}</div>`;
-  $('#newswap').onclick = () => newSwapForm();
+  $('#newswap').onclick = () => { location.hash = '#produce/create'; };
 }
 function newSwapForm() {
   const b = curBrand();
@@ -504,9 +504,10 @@ async function route() {
     if (root === '#settings') return settingsView();
     document.body.classList.remove('nolist');
     batchList('video'); crumb([t('nav.editing'), brandLabel()]);
+    if (c && location.hash.split('/')[4] === 'swap') return swapView(c, location.hash.split('/')[5]);
     if (c) return batchView('video', c);
     $('#content').innerHTML = `<div class="card"><h3>${t('nav.editing')}</h3><div class="muted">${t('editing_empty')}</div><div class="row" style="margin-top:10px"><button class="primary" id="e_new">＋ ${t('new_batch')}</button><button id="e_swap">⇄ ${t('new_swap')}</button></div></div>`;
-    $('#e_new').onclick = () => newBatchForm('video'); $('#e_swap').onclick = () => newSwapForm();
+    $('#e_new').onclick = () => newBatchForm('video'); $('#e_swap').onclick = () => { location.hash = '#produce/create'; };
   } catch (e) { console.error(e); }
 }
 window.addEventListener('hashchange', () => { VAR = null; COMPARE = null; TAB = 'stage'; route(); });
