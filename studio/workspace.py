@@ -236,6 +236,7 @@ def list_batches(lab: str = "video", sok: str = "", max_antal: int = 30) -> list
             "publicering": publish_state(kod, lab),
             "andrad": datetime.fromtimestamp(d.stat().st_mtime).isoformat(timespec="minutes"),
             "lank": link(kod, lab),
+            "namn": (d / "namn.txt").read_text().strip() if (d / "namn.txt").exists() else "",
         })
     out.sort(key=lambda b: b["andrad"], reverse=True)
     return out[:max_antal]
@@ -311,7 +312,7 @@ def batch_state(kod: str, lab: str = "video") -> dict:
     laget = write_laget(kod, lab)
     run = running_for(kod)
     extra = {}
-    for name in ("brief.md", "changes.json", "copy.json", "reference.json"):
+    for name in ("brief.md", "changes.json", "copy.json", "reference.json", "namn.txt"):
         if (d / name).exists():
             extra[name] = (d / name).read_text()[:20000]
     return {"kod": kod, "lab": lab, "tagg": tag_of(kod), "status": status_of(kod, lab), "lank": link(kod, lab),

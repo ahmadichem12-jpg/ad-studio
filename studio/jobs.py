@@ -6,7 +6,7 @@ from __future__ import annotations
 import json, os, subprocess, sys, threading, time, uuid
 from datetime import datetime
 from pathlib import Path
-from .config import HOME
+from .config import HOME, ROOT_DIR
 
 JOBS_DIR = HOME / "jobs"
 _lock = threading.Lock()
@@ -73,10 +73,10 @@ def start(namn: str, argv: list[str], kod: str = "", lab: str = "", kostnad: str
          "start": datetime.now().isoformat(timespec="seconds"), "slut": None, "returkod": None, "argv": argv}
     _save(j)
     logf = open(JOBS_DIR / f"{jid}.log", "w")
-    e = dict(os.environ, STUDIO_HOME=str(HOME), PYTHONUNBUFFERED="1")
+    e = dict(os.environ, STUDIO_HOME=str(HOME), PYTHONUNBUFFERED="1", PYTHONPATH=str(ROOT_DIR))
     if env:
         e.update(env)
-    proc = subprocess.Popen(argv, stdout=logf, stderr=subprocess.STDOUT, cwd=str(cwd or HOME), env=e)
+    proc = subprocess.Popen(argv, stdout=logf, stderr=subprocess.STDOUT, cwd=str(cwd or ROOT_DIR), env=e)
     with _lock:
         _procs[jid] = proc
     j["status"] = "körs"

@@ -78,6 +78,36 @@ class ElevenLabs(Provider):
         return {"tecken_kvar": j.get("character_limit", 0) - j.get("character_count", 0),
                 "tecken_gräns": j.get("character_limit"), "plan": j.get("tier")}
 
+    # ---- röstdesign (Characters: förslag A/B/C, välj en, spara) ----
+    def voice_design(self, description: str, text: str = "", model_id: str = "eleven_ttv_v3") -> list[dict]:
+        """Tre röstförslag från en beskrivning. Returnerar [{generated_voice_id, mp3 (bytes), sekunder}]."""
+        body = {"voice_description": description[:1000], "model_id": model_id}
+        if text and len(text) >= 100:
+            body["text"] = text[:1000]
+        else:
+            body["auto_generate_text"] = True
+        r = httpx.post(f"{BASE}/text-to-voice/design", headers=self._h(), json=body, timeout=300)
+        if r.status_code == 404:  # äldre namn på samma endpoint
+            r = httpx.post(f"{BASE}/text-to-voice/create-previews", headers=self._h(), json=body, timeout=300)
+        if r.status_code >= 400:
+            raise ProviderError(f"ElevenLabs voice design {r.status_code}: {r.text[:300]}")
+        out = []
+        for p in r.json().get("previews", []):
+            out.append({"generated_voice_id": p.get("generated_voice_id"), "mp3": base64.b64decode(p.get("audio_base_64", "")), "sekunder": p.get("duration_secs")})
+        if not out:
+            raise ProviderError("ElevenLabs gav inga röstförslag")
+        return out
+
+    def voice_create(self, generated_voice_id: str, name: str, description: str) -> str:
+        """Spara ett röstförslag som en riktig röst på kontot. Returnerar voice_id."""
+        body = {"voice_name": name[:100], "voice_description": description[:1000], "generated_voice_id": generated_voice_id}
+        r = httpx.post(f"{BASE}/text-to-voice", headers=self._h(), json=body, timeout=120)
+        if r.status_code == 404:
+            r = httpx.post(f"{BASE}/text-to-voice/create-voice-from-preview", headers=self._h(), json=body, timeout=120)
+        if r.status_code >= 400:
+            raise ProviderError(f"ElevenLabs spara röst {r.status_code}: {r.text[:300]}")
+        return r.json().get("voice_id", "")
+
     def cost_estimate(self, function, amount=1):
         return {"tts": f"ca {int(amount)} credits (1 per tecken)", "musik": "ca 1 000 credits per låt",
                 "sfx": "ca 100 credits per effekt"}.get(function, "okänd")

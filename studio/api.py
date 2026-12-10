@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from .config import ensure_home, HOME, WEB_DIR, load_settings, save_settings, set_key, keys_status, users, get_key
-from . import workspace as W, jobs, tasks, knowledge as K, publish as PUB, service as S
+from . import workspace as W, jobs, tasks, knowledge as K, publish as PUB, service as S, brands as BR
 from . import providers as P
 from .mcp_server import server as mcp_server
 
@@ -281,6 +281,28 @@ class ApplyBody(BaseModel):
     godkann_kostnad: bool = False
 
 
+@app.post("/api/batches/{lab}/{kod}/publish/cancel")
+def publish_cancel(lab: str, kod: str, user: str = Depends(auth)):
+    try:
+        W.set_publish_state(kod, lab, None)
+    except Exception as e:
+        err(e)
+    return {"ok": True}
+
+
+class NameBody(BaseModel):
+    namn: str
+
+
+@app.put("/api/batches/{lab}/{kod}/name")
+def put_name(lab: str, kod: str, b: NameBody, user: str = Depends(auth)):
+    try:
+        W.write_file(kod, "namn.txt", b.namn.strip()[:120], lab)
+    except Exception as e:
+        err(e)
+    return {"ok": True}
+
+
 @app.post("/api/batches/{lab}/{kod}/apply-notes")
 def apply_notes(lab: str, kod: str, b: ApplyBody, user: str = Depends(auth)):
     try:
@@ -446,6 +468,345 @@ def gold(tagg: str = "", fil: str = "", user: str = Depends(auth)):
 
 
 # ---------- webben ----------
+# ---------- brands, kort (characters/rooms/personas/catalog) och swaps-bibliotek ----------
+@app.get("/api/brands")
+def brands(user: str = Depends(auth)):
+    return BR.list_brands()
+
+
+@app.get("/api/brands/{tagg}/{kind}")
+def brand_cards(tagg: str, kind: str, user: str = Depends(auth)):
+    try:
+        return BR.read_cards(tagg, kind)
+    except Exception as e:
+        err(e)
+
+
+class CardsBody(BaseModel):
+    kort: list[dict]
+
+
+@app.put("/api/brands/{tagg}/{kind}")
+def put_brand_cards(tagg: str, kind: str, b: CardsBody, user: str = Depends(auth)):
+    try:
+        return BR.write_cards(tagg, kind, b.kort)
+    except Exception as e:
+        err(e)
+
+
+@app.post("/api/brands/{tagg}/{kind}/upload")
+async def brand_upload(tagg: str, kind: str, files: list[UploadFile] = File(...), user: str = Depends(auth)):
+    try:
+        d = BR.image_dir(tagg, kind)
+    except Exception as e:
+        err(e)
+    out = []
+    for f in files:
+        name = Path(f.filename).name.replace(" ", "_")
+        with (d / name).open("wb") as fh:
+            while chunk := await f.read(1 << 20):
+                fh.write(chunk)
+        out.append(name)
+    return {"ok": True, "filer": out}
+
+
+@app.get("/media-brand/{tagg}/{kind}/{fil}")
+def media_brand(tagg: str, kind: str, fil: str, user: str = Depends(auth)):
+    try:
+        p = (BR.image_dir(tagg, kind) / fil).resolve()
+    except Exception as e:
+        err(e)
+    if not p.is_file() or p.parent != BR.image_dir(tagg, kind).resolve():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+@app.get("/api/swaps")
+def swaps(tagg: str = "", user: str = Depends(auth)):
+    return BR.swaps(tagg)
+
+
+# ---------- Create / Swap video (Kie: Nano Banana + Seedance), Review ----------
+from .video import swap as SW
+from . import brandgen as BG, gen as GEN
+
+
+@app.get("/api/gen/models")
+def gen_models(user: str = Depends(auth)):
+    return GEN.catalog()
+
+
+@app.get("/api/gen/estimate")
+def gen_estimate(modell: str = "bytedance/seedance-2-mini", sekunder: int = 4, upplosning: str = "720p", user: str = Depends(auth)):
+    return SW.estimate(modell, sekunder, upplosning)
+
+
+@app.get("/api/swaps/list")
+def swaps_list(tagg: str = "", kod: str = "", user: str = Depends(auth)):
+    return SW.list_swaps(tagg, kod)
+
+
+@app.post("/api/swaps/new")
+async def swaps_new(tagg: str = Form(""), kod: str = Form(""), lank: str = Form(""), onskan: str = Form(""), start: float = Form(0), slut: float = Form(0),
+                    val: str = Form("{}"), modell: str = Form("bytedance/seedance-2-mini"), sekunder: int = Form(4), upplosning: str = Form("720p"),
+                    namn: str = Form(""), file: UploadFile | None = File(None), user: str = Depends(auth)):
+    """Steg 1: klippet. Antingen file (uppladdad), lank (TikTok/Instagram/YouTube/direkt) eller lank='library:<KOD>/Exports/<fil>'. Skapar batch om kod saknas."""
+    try:
+        if not kod:
+            if not tagg:
+                raise ValueError("tagg eller kod krävs")
+            kod = W.create_batch(W.next_batch_kod(tagg), "video", f"# Create / Swap\n\n{onskan}\n")["kod"]
+            (W.batch_dir(kod, "video") / "namn.txt").write_text(("Swap: " + (namn or onskan or lank))[:80])
+        src = lank
+        if file is not None:
+            d = W.batch_dir(kod, "video") / "reference"
+            d.mkdir(exist_ok=True)
+            src = str(d / Path(file.filename).name.replace(" ", "_"))
+            with open(src, "wb") as fh:
+                while chunk := await file.read(1 << 20):
+                    fh.write(chunk)
+        if not src:
+            raise ValueError("ladda upp en fil eller ge en länk")
+        s = SW.new_swap(kod, src, onskan, start, slut or None, json.loads(val or "{}"), modell, sekunder, upplosning, namn)
+        return s
+    except Exception as e:
+        err(e)
+
+
+@app.get("/api/swaps/{kod}/{sid}")
+def swap_get(kod: str, sid: str, user: str = Depends(auth)):
+    try:
+        s = SW.load(kod, sid)
+        s["jobb"] = jobs.running_for(kod)
+        return s
+    except Exception as e:
+        err(e)
+
+
+class SwapPatch(BaseModel):
+    onskan: str | None = None
+    val: dict | None = None
+    modell: str | None = None
+    sekunder: int | None = None
+    upplosning: str | None = None
+    namn: str | None = None
+    plan: dict | None = None
+
+
+@app.put("/api/swaps/{kod}/{sid}")
+def swap_put(kod: str, sid: str, b: SwapPatch, user: str = Depends(auth)):
+    try:
+        return SW.update(kod, sid, **b.model_dump())
+    except Exception as e:
+        err(e)
+
+
+@app.post("/api/swaps/{kod}/{sid}/tolka")
+def swap_tolka(kod: str, sid: str, user: str = Depends(auth)):
+    """Steg 2: Gemini ser klippet, textmodellen skriver planen (kostar under 1 credit). Körs som jobb."""
+    if jobs.running_for(kod):
+        return {"status": "upptagen", "jobb": jobs.running_for(kod)}
+    j = jobs.start_module(f"tolka swap {sid}", "studio.video.swap", [kod, sid, "tolka"], kod=kod, lab="video", kostnad="Gemini ca 0,5 credit", steg="swap_tolka",
+                          cwd=Path(__file__).resolve().parent.parent)
+    return {"status": "startad", "jobb_id": j["id"]}
+
+
+class RunBody(BaseModel):
+    godkann_kostnad: bool = False
+
+
+@app.post("/api/swaps/{kod}/{sid}/kor")
+def swap_run(kod: str, sid: str, b: RunBody, user: str = Depends(auth)):
+    """Steg 3–5: startbild, video, QA. Kostar credits: kräver godkann_kostnad=true (knappen Kör i appen)."""
+    try:
+        s = SW.load(kod, sid)
+    except Exception as e:
+        err(e)
+    if not b.godkann_kostnad:
+        return {"status": "kräver godkännande", "kostnad": SW.estimate(s["modell"], int(s["sekunder"]), s["upplosning"])}
+    if jobs.running_for(kod):
+        return {"status": "upptagen", "jobb": jobs.running_for(kod)}
+    j = jobs.start_module(f"swap {sid}", "studio.video.swap", [kod, sid, "kor"], kod=kod, lab="video", kostnad=f"ca {s['kostnad']['uppskattad']} credits", steg="swap",
+                          cwd=Path(__file__).resolve().parent.parent)
+    return {"status": "startad", "jobb_id": j["id"]}
+
+
+class StatusBody(BaseModel):
+    status: str
+
+
+@app.post("/api/swaps/{kod}/{sid}/status")
+def swap_status(kod: str, sid: str, b: StatusBody, user: str = Depends(auth)):
+    try:
+        return SW.set_status(kod, sid, b.status, av=user)
+    except Exception as e:
+        err(e)
+
+
+@app.delete("/api/swaps/{kod}/{sid}")
+def swap_delete(kod: str, sid: str, user: str = Depends(auth)):
+    try:
+        return SW.delete(kod, sid)
+    except Exception as e:
+        err(e)
+
+
+@app.get("/api/review")
+def review(tagg: str = "", user: str = Depends(auth)):
+    """Allt som genererats och väntar på ett ja: swappar, karaktärer, rum, produktark."""
+    items = [{"typ": "swap", **s} for s in SW.list_swaps(tagg) if s["status"] in ("att_granska", "godkand", "avbojd")]
+    for b in BR.list_brands():
+        if tagg and b["tagg"] != tagg:
+            continue
+        for kind in ("characters", "rooms", "catalog"):
+            for c in BR.read_cards(b["tagg"], kind):
+                st = c.get("falt", {}).get("status", "")
+                ark = c.get("falt", {}).get("produktark", "")
+                if st in ("utkast", "fel") or ark == "utkast":
+                    items.append({"typ": kind, "tagg": b["tagg"], "id": c["id"], "namn": c["namn"], "status": "att_granska" if st != "fel" else "fel",
+                                  "bild": c["bilder"][0] if c.get("bilder") else "", "fel": c.get("falt", {}).get("fel", "")})
+    return items
+
+
+# ---------- generering för kort: karaktärer, röster, rum, katalog ----------
+class GenCardBody(BaseModel):
+    id: str = ""
+    namn: str = ""
+    beskrivning: str = ""
+    falt: dict = {}
+    godkann_kostnad: bool = False
+    extra: str = ""
+    url: str = ""
+    kod: str = ""
+    fil: str = ""
+    sekund: float = 0
+
+
+def _bg_job(tagg: str, what: str, cid: str, extra: list[str], kostnad: str) -> dict:
+    j = jobs.start_module(f"{what} {cid}", "studio.brandgen", [tagg, what, cid, *extra], kod="", lab="", kostnad=kostnad, steg=what,
+                          cwd=Path(__file__).resolve().parent.parent)
+    return {"status": "startad", "jobb_id": j["id"], "id": cid}
+
+
+@app.post("/api/brands/{tagg}/characters/generate")
+def gen_character(tagg: str, b: GenCardBody, user: str = Depends(auth)):
+    """Nytt kort (eller befintligt id) -> karaktärsark + ansikte med Nano Banana 3 (ca 10 credits ≈ 0,05 USD)."""
+    est = GEN.estimate_image("nano-banana-3", "2K")["credits"] + GEN.estimate_image("nano-banana-3", "1K")["credits"]
+    if not b.godkann_kostnad:
+        return {"status": "kräver godkännande", "credits": est, "usd": round(est * GEN.USD_PER_CREDIT, 2)}
+    try:
+        c = BG._get_card(tagg, "characters", b.id) if b.id else BG.new_card(tagg, "characters", b.namn, b.beskrivning, b.falt)
+        if b.beskrivning and b.id:
+            BG._set(tagg, "characters", b.id, beskrivning=b.beskrivning)
+        BG._set(tagg, "characters", c["id"], falt={"status": "genereras"})
+        return _bg_job(tagg, "karaktar", c["id"], [], f"ca {est:g} credits")
+    except Exception as e:
+        err(e)
+
+
+@app.post("/api/brands/{tagg}/characters/{cid}/voices")
+def gen_voices(tagg: str, cid: str, b: GenCardBody, user: str = Depends(auth)):
+    """Tre röstförslag från ElevenLabs röstdesign (drar några hundra tecken)."""
+    try:
+        BG._get_card(tagg, "characters", cid)
+        return _bg_job(tagg, "rost", cid, [b.extra] if b.extra else [], "ElevenLabs röstdesign, några hundra tecken")
+    except Exception as e:
+        err(e)
+
+
+@app.get("/api/brands/{tagg}/characters/{cid}/voices")
+def get_voices(tagg: str, cid: str, user: str = Depends(auth)):
+    p = BR.image_dir(tagg, "characters") / "voices" / f"{cid}.json"
+    return json.loads(p.read_text()) if p.exists() else {"forslag": []}
+
+
+class VoicePick(BaseModel):
+    generated_voice_id: str
+
+
+@app.post("/api/brands/{tagg}/characters/{cid}/voice-pick")
+def pick_voice(tagg: str, cid: str, b: VoicePick, user: str = Depends(auth)):
+    try:
+        return BG.voice_pick(tagg, cid, b.generated_voice_id)
+    except Exception as e:
+        err(e)
+
+
+@app.get("/media-brand/{tagg}/characters/voices/{fil}")
+def media_voice(tagg: str, fil: str, user: str = Depends(auth)):
+    p = (BR.image_dir(tagg, "characters") / "voices" / fil).resolve()
+    if not p.is_file() or p.parent != (BR.image_dir(tagg, "characters") / "voices").resolve():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+@app.post("/api/brands/{tagg}/rooms/frame")
+def room_frame(tagg: str, b: GenCardBody, user: str = Depends(auth)):
+    """Bildruta ur en video i en batch blir ett rum (gratis). kod + fil (t.ex. Exports/x.mp4 eller raw/x.mp4) + sekund."""
+    try:
+        return BG.room_from_frame(tagg, b.kod, b.fil, b.sekund, b.namn)
+    except Exception as e:
+        err(e)
+
+
+@app.post("/api/brands/{tagg}/rooms/generate")
+def room_generate(tagg: str, b: GenCardBody, user: str = Depends(auth)):
+    est = GEN.estimate_image("nano-banana-3", "2K")["credits"]
+    if not b.godkann_kostnad:
+        return {"status": "kräver godkännande", "credits": est, "usd": round(est * GEN.USD_PER_CREDIT, 2)}
+    try:
+        c = BG._get_card(tagg, "rooms", b.id) if b.id else BG.new_card(tagg, "rooms", b.namn, b.beskrivning, b.falt)
+        BG._set(tagg, "rooms", c["id"], falt={"status": "genereras"})
+        return _bg_job(tagg, "rum", c["id"], [], f"ca {est:g} credits")
+    except Exception as e:
+        err(e)
+
+
+@app.post("/api/brands/{tagg}/catalog/import")
+def catalog_import(tagg: str, b: GenCardBody, user: str = Depends(auth)):
+    """Importera en produkt från en produktsida (gratis): bilder, namn, pris, text. Skriver produktprofil om ingen finns."""
+    if not b.url.startswith("http"):
+        raise HTTPException(400, "url krävs")
+    try:
+        c = BG._get_card(tagg, "catalog", b.id) if b.id else BG.new_card(tagg, "catalog", b.namn, "", {"länk": b.url}, status="genereras")
+        return _bg_job(tagg, "importera", c["id"], [b.url], "gratis")
+    except Exception as e:
+        err(e)
+
+
+@app.post("/api/brands/{tagg}/catalog/{cid}/sheet")
+def catalog_sheet(tagg: str, cid: str, b: GenCardBody, user: str = Depends(auth)):
+    est = GEN.estimate_image("nano-banana-3", "2K")["credits"]
+    if not b.godkann_kostnad:
+        return {"status": "kräver godkännande", "credits": est, "usd": round(est * GEN.USD_PER_CREDIT, 2)}
+    try:
+        BG._get_card(tagg, "catalog", cid)
+        return _bg_job(tagg, "produktark", cid, [], f"ca {est:g} credits")
+    except Exception as e:
+        err(e)
+
+
+class CardStatus(BaseModel):
+    status: str
+    falt: str = "status"
+
+
+@app.post("/api/brands/{tagg}/{kind}/{cid}/status")
+def card_status(tagg: str, kind: str, cid: str, b: CardStatus, user: str = Depends(auth)):
+    try:
+        return BG._set(tagg, kind, cid, falt={b.falt: b.status})
+    except Exception as e:
+        err(e)
+
+
+@app.get("/api/costs")
+def costs(user: str = Depends(auth)):
+    """Verklig kostnad per körning (kostnader.jsonl), senaste 200."""
+    p = HOME / "kostnader.jsonl"
+    rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
+    return {"rader": rows[-200:], "summa_credits": round(sum(r.get("credits", 0) for r in rows), 1)}
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
     return (WEB_DIR / "index.html").read_text()

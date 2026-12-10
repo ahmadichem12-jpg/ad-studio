@@ -13,6 +13,7 @@ INSTRUKTIONER = """Det här är din egen annonsverkstad (Video Lab och Static La
 BÖRJA med starta(tagg) före allt annonsarbete: husregler, kunskapskarta, produktprofil och research.
 Tänkandet gör du själv. Produktionen gör studion: produktion(kod, steg). Ska en video klippas: klipp_batch(kod) först.
 En batch heter t.ex. P007-batch1; batch_lage ger hela läget. Ändringar görs via anteckningar (lagg_anteckning) och gor_anteckningarna.
+Create/Swap video: swap_ny -> swap_tolka -> (läs planen) -> swap_kor(godkann_kostnad=True). Karaktärer, rum och katalog: kort, generera_karaktar, rostforslag, importera_produkt.
 Inget som kostar credits utan att personen sagt ja. Länka alltid till resultatet (fältet "lank")."""
 
 server = MCPServer(load_settings()["studio_namn"], instructions=INSTRUKTIONER)
@@ -148,6 +149,103 @@ def skriv_produkt(tagg: str, brand: str, innehall: str) -> str:
     p = HOME / "produkter" / f"{tagg}-{brand}.md"
     p.write_text(innehall)
     return J({"ok": True, "fil": p.name})
+
+
+# ---- Create / Swap video och generering (Kie) ----
+@server.tool(description="Create / Swap video, steg 1: lägg ett klipp som ska swappas (person, miljö eller produkt byts, allt annat står kvar). kalla = länk (TikTok/Instagram/YouTube/direkt), sökväg i arbetsytan eller 'library:<KOD>/Exports/<fil>'. val = {karaktar: kort-id, rum: kort-id, produkter: [kort-id]}. Utan kod skapas en ny batch för taggen. Gratis. Returnerar swappen med uppskattad kostnad.")
+def swap_ny(tagg: str, kalla: str, onskan: str, kod: str = "", start: float = 0, slut: float = 0, val: dict | None = None,
+            modell: str = "bytedance/seedance-2-mini", sekunder: int = 4) -> str:
+    from .video import swap as SW
+    kod = kod or W.create_batch(W.next_batch_kod(tagg), "video", f"# Create / Swap\n\n{onskan}\n")["kod"]
+    return J(SW.new_swap(kod, kalla, onskan, start, slut or None, val, modell, sekunder))
+
+
+@server.tool(description="Swap steg 2: tolka klippet (Gemini ser det) och skriv planen Person/Miljö/Produkt/Står kvar + prompterna. Under 1 credit. Körs som jobb; läs planen med swap_lage och ändra den med swap_andra innan du kör.")
+def swap_tolka(kod: str, swap_id: str) -> str:
+    from .video import swap as SW
+    SW.load(kod, swap_id)
+    j = jobs.start_module(f"tolka swap {swap_id}", "studio.video.swap", [kod, swap_id, "tolka"], kod=kod, lab="video", kostnad="Gemini ca 0,5 credit", steg="swap_tolka")
+    return J({"status": "startad", "jobb_id": j["id"]})
+
+
+@server.tool(description="Swap steg 3–5: startbild (Nano Banana 3), video (Seedance) och QA (Gemini). KOSTAR credits (se swap_lage: kostnad.uppskattad). Kräver godkann_kostnad=True efter att personen sagt ja. Resultatet hamnar i Review.")
+def swap_kor(kod: str, swap_id: str, godkann_kostnad: bool = False) -> str:
+    from .video import swap as SW
+    s = SW.load(kod, swap_id)
+    if not godkann_kostnad:
+        return J({"status": "kräver godkännande", "kostnad": SW.estimate(s["modell"], int(s["sekunder"]), s["upplosning"]), "hur": "fråga personen; kör igen med godkann_kostnad=True"})
+    if jobs.running_for(kod):
+        return J({"status": "upptagen", "jobb": jobs.running_for(kod)})
+    j = jobs.start_module(f"swap {swap_id}", "studio.video.swap", [kod, swap_id, "kor"], kod=kod, lab="video", kostnad=f"ca {s['kostnad']['uppskattad']} credits", steg="swap")
+    return J({"status": "startad", "jobb_id": j["id"]})
+
+
+@server.tool(description="Läget för en swap (plan, analys, status, kostnad, QA) eller, utan swap_id, alla swappar för taggen/batchen.")
+def swap_lage(kod: str = "", swap_id: str = "", tagg: str = "") -> str:
+    from .video import swap as SW
+    return J(SW.load(kod, swap_id) if swap_id else SW.list_swaps(tagg, kod))
+
+
+@server.tool(description="Ändra en swap innan den körs: onskan, val, modell, sekunder, eller plan (t.ex. plan={'prompt_video': '...'}). Status: 'godkand' eller 'avbojd' efter granskning.")
+def swap_andra(kod: str, swap_id: str, onskan: str = "", val: dict | None = None, modell: str = "", sekunder: int = 0, plan: dict | None = None, status: str = "") -> str:
+    from .video import swap as SW
+    if status:
+        return J(SW.set_status(kod, swap_id, status, av="Claude"))
+    return J(SW.update(kod, swap_id, onskan=onskan or None, val=val, modell=modell or None, sekunder=sekunder or None, plan=plan))
+
+
+@server.tool(description="Modellkatalog för AI-generering med priser i Kie-credits (1 credit = 0,005 USD): videomodeller (Seedance) och bildmodell (Nano Banana 3).")
+def modeller() -> str:
+    from . import gen
+    return J(gen.catalog())
+
+
+@server.tool(description="Brandets kort: characters, rooms, personas eller catalog för en tagg (id, namn, beskrivning, bilder, fält). Dessa används i swappar (val).")
+def kort(tagg: str, typ: str = "characters") -> str:
+    from . import brands as BR
+    return J(BR.read_cards(tagg, typ))
+
+
+@server.tool(description="Skapa en karaktär: kortet skapas och ett karaktärsark (3 paneler) + ansiktsbild genereras med Nano Banana 3 (ca 10 credits). Kräver godkann_kostnad=True. Granskas sedan i Characters.")
+def generera_karaktar(tagg: str, beskrivning: str, namn: str = "", godkann_kostnad: bool = False) -> str:
+    from . import brandgen as BG, gen
+    est = gen.estimate_image("nano-banana-3", "2K")["credits"] + gen.estimate_image("nano-banana-3", "1K")["credits"]
+    if not godkann_kostnad:
+        return J({"status": "kräver godkännande", "credits": est})
+    c = BG.new_card(tagg, "characters", namn, beskrivning, {"status": "genereras"})
+    j = jobs.start_module(f"karaktar {c['id']}", "studio.brandgen", [tagg, "karaktar", c["id"]], kostnad=f"ca {est:g} credits", steg="karaktar")
+    return J({"status": "startad", "jobb_id": j["id"], "kort": c["id"]})
+
+
+@server.tool(description="Tre röstförslag (A/B/C) för en karaktär med ElevenLabs röstdesign. Personen lyssnar i appen (Characters) och väljer; valet sparas som röst på kontot och i roster.json.")
+def rostforslag(tagg: str, kort_id: str, extra: str = "") -> str:
+    from . import brandgen as BG
+    BG._get_card(tagg, "characters", kort_id)
+    j = jobs.start_module(f"rost {kort_id}", "studio.brandgen", [tagg, "rost", kort_id, *([extra] if extra else [])], kostnad="ElevenLabs röstdesign", steg="rost")
+    return J({"status": "startad", "jobb_id": j["id"]})
+
+
+@server.tool(description="Importera en produkt till Catalog från en produktsida (Shopify eller annan): bilder, namn, pris, text. Gratis. Skriver produktprofilen om ingen finns.")
+def importera_produkt(tagg: str, url: str) -> str:
+    from . import brandgen as BG
+    c = BG.new_card(tagg, "catalog", "", "", {"länk": url}, status="genereras")
+    j = jobs.start_module(f"importera {c['id']}", "studio.brandgen", [tagg, "importera", c["id"], url], kostnad="gratis", steg="importera")
+    return J({"status": "startad", "jobb_id": j["id"], "kort": c["id"]})
+
+
+@server.tool(description="Allt som väntar på granskning (Review): swappar att granska, karaktärer/rum/produktark i utkast.")
+def granskning(tagg: str = "") -> str:
+    from .video import swap as SW
+    from . import brands as BR
+    items = [{"typ": "swap", **s} for s in SW.list_swaps(tagg) if s["status"] in ("att_granska", "godkand", "avbojd")]
+    for b in BR.list_brands():
+        if tagg and b["tagg"] != tagg:
+            continue
+        for kind in ("characters", "rooms", "catalog"):
+            for c in BR.read_cards(b["tagg"], kind):
+                if c.get("falt", {}).get("status") in ("utkast", "fel"):
+                    items.append({"typ": kind, "tagg": b["tagg"], "id": c["id"], "namn": c["namn"], "status": c["falt"]["status"]})
+    return J(items)
 
 
 @server.tool(description="Läs husreglerna. vilken: annonsregler (kärnan, läs alltid först), ljud, ai, oversattning, copywriting, statics, sprakgranskning, beslut.")
