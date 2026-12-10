@@ -7,17 +7,37 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
-  <span class="brand" id="brand">Studio</span>
+<aside id="side">
+  <div class="logo"><span class="g" id="logo_g">S</span><b id="brandname">Studio</b><span class="chip">AI</span></div>
+  <div class="sec" data-i18n="brand_sec">BRAND</div>
+  <div class="brandcard" id="brandcard"></div>
   <nav id="nav"></nav>
-  <span class="spacer"></span>
-  <span id="jobbar"><span class="dot"></span><span id="jobtext"></span></span>
-  <select id="lang"><option value="sv">Svenska</option><option value="en">English</option><option value="no">Norsk</option><option value="da">Dansk</option></select>
-</header>
-<main>
-  <aside id="side"></aside>
-  <section class="content" id="content"></section>
-</main>
+  <div class="sidefoot">
+    <div id="loggedin" class="muted"></div>
+    <div id="creditlines"></div>
+    <select id="lang"><option value="sv">Svenska</option><option value="en">English</option><option value="no">Norsk</option><option value="da">Dansk</option></select>
+  </div>
+</aside>
+<div id="mainwrap">
+  <header id="top">
+    <button class="icon" id="togglelist" title="lista">▯</button>
+    <div id="crumb"></div>
+    <span class="spacer"></span>
+    <span id="jobbar"><span class="dot"></span><span id="jobtext"></span></span>
+    <a href="#todo" class="bell" id="bell">🔔<span id="bellcount" class="count"></span></a>
+    <button class="icon" id="toggleclaude" title="Claude">✦</button>
+  </header>
+  <div id="statusbar"></div>
+  <main id="main"><section id="list"></section><section id="content"></section></main>
+</div>
+<aside id="claude">
+  <div class="chead"><b>Claude</b><select id="cthread"></select><button class="icon" id="cnew" title="ny tråd">＋</button></div>
+  <div id="cmsgs"></div>
+  <div class="cfoot">
+    <div class="row cctx"><span id="cctx" class="muted"></span><label><input type="checkbox" id="ccost"> <span data-i18n="approve_cost">Godkänn kostnader</span></label></div>
+    <div class="cinput"><button class="icon" id="cattach" title="bifoga">📎</button><textarea id="ctext" rows="2"></textarea><button class="primary" id="csend">Skicka</button></div>
+  </div>
+</aside>
 <script src="/static/app.js"></script>
 </body>
 </html>

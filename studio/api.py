@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from .config import ensure_home, HOME, WEB_DIR, load_settings, save_settings, set_key, keys_status, users, get_key
-from . import workspace as W, jobs, tasks, knowledge as K, publish as PUB, service as S
+from . import workspace as W, jobs, tasks, knowledge as K, publish as PUB, service as S, brands as BR
 from . import providers as P
 from .mcp_server import server as mcp_server
 
@@ -281,6 +281,28 @@ class ApplyBody(BaseModel):
     godkann_kostnad: bool = False
 
 
+@app.post("/api/batches/{lab}/{kod}/publish/cancel")
+def publish_cancel(lab: str, kod: str, user: str = Depends(auth)):
+    try:
+        W.set_publish_state(kod, lab, None)
+    except Exception as e:
+        err(e)
+    return {"ok": True}
+
+
+class NameBody(BaseModel):
+    namn: str
+
+
+@app.put("/api/batches/{lab}/{kod}/name")
+def put_name(lab: str, kod: str, b: NameBody, user: str = Depends(auth)):
+    try:
+        W.write_file(kod, "namn.txt", b.namn.strip()[:120], lab)
+    except Exception as e:
+        err(e)
+    return {"ok": True}
+
+
 @app.post("/api/batches/{lab}/{kod}/apply-notes")
 def apply_notes(lab: str, kod: str, b: ApplyBody, user: str = Depends(auth)):
     try:
@@ -446,6 +468,64 @@ def gold(tagg: str = "", fil: str = "", user: str = Depends(auth)):
 
 
 # ---------- webben ----------
+# ---------- brands, kort (characters/rooms/personas/catalog) och swaps-bibliotek ----------
+@app.get("/api/brands")
+def brands(user: str = Depends(auth)):
+    return BR.list_brands()
+
+
+@app.get("/api/brands/{tagg}/{kind}")
+def brand_cards(tagg: str, kind: str, user: str = Depends(auth)):
+    try:
+        return BR.read_cards(tagg, kind)
+    except Exception as e:
+        err(e)
+
+
+class CardsBody(BaseModel):
+    kort: list[dict]
+
+
+@app.put("/api/brands/{tagg}/{kind}")
+def put_brand_cards(tagg: str, kind: str, b: CardsBody, user: str = Depends(auth)):
+    try:
+        return BR.write_cards(tagg, kind, b.kort)
+    except Exception as e:
+        err(e)
+
+
+@app.post("/api/brands/{tagg}/{kind}/upload")
+async def brand_upload(tagg: str, kind: str, files: list[UploadFile] = File(...), user: str = Depends(auth)):
+    try:
+        d = BR.image_dir(tagg, kind)
+    except Exception as e:
+        err(e)
+    out = []
+    for f in files:
+        name = Path(f.filename).name.replace(" ", "_")
+        with (d / name).open("wb") as fh:
+            while chunk := await f.read(1 << 20):
+                fh.write(chunk)
+        out.append(name)
+    return {"ok": True, "filer": out}
+
+
+@app.get("/media-brand/{tagg}/{kind}/{fil}")
+def media_brand(tagg: str, kind: str, fil: str, user: str = Depends(auth)):
+    try:
+        p = (BR.image_dir(tagg, kind) / fil).resolve()
+    except Exception as e:
+        err(e)
+    if not p.is_file() or p.parent != BR.image_dir(tagg, kind).resolve():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
+@app.get("/api/swaps")
+def swaps(tagg: str = "", user: str = Depends(auth)):
+    return BR.swaps(tagg)
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
     return (WEB_DIR / "index.html").read_text()
