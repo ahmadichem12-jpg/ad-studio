@@ -9,7 +9,7 @@ API = "https://api.anthropic.com/v1/messages"
 @register("anthropic")
 class Anthropic(Provider):
     key_name = "ANTHROPIC_API_KEY"
-    functions = {"text", "vision", "oversatt", "domare"}
+    functions = {"text", "vision", "oversatt", "domare", "agent"}
 
     def default_model(self):
         return "claude-sonnet-5-5"
