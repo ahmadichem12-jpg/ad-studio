@@ -807,9 +807,24 @@ def costs(user: str = Depends(auth)):
     return {"rader": rows[-200:], "summa_credits": round(sum(r.get("credits", 0) for r in rows), 1)}
 
 
+def _web_version() -> str:
+    """Versionsstämpel från filernas ändringstid, så webbläsaren aldrig kör gammal JS/CSS."""
+    return str(int(max(f.stat().st_mtime for f in WEB_DIR.rglob("*") if f.is_file())))
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return (WEB_DIR / "index.html").read_text()
+    html = (WEB_DIR / "index.html").read_text()
+    v = _web_version()
+    html = html.replace("/static/style.css", f"/static/style.css?v={v}").replace("/static/app.js", f"/static/app.js?v={v}").replace("/static/create.js", f"/static/create.js?v={v}")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
-app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+class _NoCacheStatic(StaticFiles):
+    async def get_response(self, path, scope):
+        r = await super().get_response(path, scope)
+        r.headers["Cache-Control"] = "no-cache"
+        return r
+
+
+app.mount("/static", _NoCacheStatic(directory=str(WEB_DIR)), name="static")
