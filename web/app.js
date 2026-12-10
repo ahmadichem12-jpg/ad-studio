@@ -62,6 +62,7 @@ async function refreshData() {
   const [brands, v, s, j] = await Promise.all([api('/api/brands'), api('/api/batches?lab=video&max_antal=500'), api('/api/batches?lab=static&max_antal=500'), api('/api/jobs')]);
   BRANDS = brands; BATCHES = { video: v, static: s }; JOBS = j;
   if (BRAND && !BRANDS.find(b => b.tagg === BRAND)) BRAND = '';
+  if (!BRAND && BRANDS.length === 1 && localStorage.brand === undefined) { BRAND = BRANDS[0].tagg; localStorage.brand = BRAND; }
   brandCard(); nav(); statusBar();
 }
 function statusBar() {
@@ -221,3 +222,302 @@ function stageTab(lab, kod) {
   el.querySelector('.ntext').onkeydown = e => { if (e.key === 'Enter') el.querySelector('.nadd').click(); };
   el.querySelectorAll('[data-n]').forEach(b => b.onclick = async () => { const act = b.dataset.act; const body = act === 'reply' ? { svar: prompt(t('reply')) || '' } : { status: act }; if (act === 'reply' && !body.svar) return; await api(`/api/batches/${lab}/${kod}/notes/${b.dataset.n}`, { method: 'PATCH', body }); await refreshData(); batchView(lab, kod); });
 }
+
+/* ---------- övriga flikar i batchvyn ---------- */
+async function filesTab(lab, kod) {
+  const main = lab === 'video' ? 'edit.json' : 'job.json';
+  const f = await api(`/api/batches/${lab}/${kod}/file?fil=${main}`).catch(() => ({ innehall: '' }));
+  $('#tab').innerHTML = `<div class="grid2"><div class="card"><h3 id="fname">${main}</h3><textarea class="code" id="editor">${esc(f.innehall)}</textarea><div class="row" style="margin-top:8px"><button class="primary" id="savef">${t('save')}</button><select id="otherf" style="width:auto"><option value="">…</option>${B.filer.filter(x => /\.(json|md|txt|srt)$/.test(x.fil) && x.fil !== main).map(x => `<option>${x.fil}</option>`).join('')}</select><button id="docs">${t('docs')}</button></div></div>
+    <div class="card"><h3>${t('files')}</h3><table>${B.filer.map(x => `<tr><td>${/\.(jpg|jpeg|png|mp4|mov|mp3|wav)$/i.test(x.fil) ? `<a href="${mediaUrl(lab, kod, x.fil)}" target="_blank">${x.fil}</a>` : x.fil}</td><td class="muted">${x.kb} kB</td><td class="muted">${fmt(x.andrad)}</td></tr>`).join('')}</table></div></div>`;
+  let cur = main;
+  $('#savef').onclick = async () => { await api(`/api/batches/${lab}/${kod}/file`, { method: 'PUT', body: { fil: cur, innehall: $('#editor').value } }); toast(t('saved')); };
+  $('#otherf').onchange = async e => { if (!e.target.value) return; cur = e.target.value; const r = await api(`/api/batches/${lab}/${kod}/file?fil=${encodeURIComponent(cur)}`); $('#editor').value = r.innehall; $('#fname').textContent = cur; };
+  $('#docs').onclick = () => { $('#ctext').value = t('claude_docs_prompt', { fil: main }); $('#ctext').focus(); };
+}
+function lagetTab() { $('#tab').innerHTML = `<pre>${esc(B.laget)}</pre>${B.extra['brief.md'] ? `<div class="card"><h3>${t('brief')}</h3><pre>${esc(B.extra['brief.md'])}</pre></div>` : ''}`; }
+async function jobsTab(lab, kod) {
+  const j = await api(`/api/jobs?kod=${kod}`), steg = await api('/api/steg');
+  $('#tab').innerHTML = `<div class="grid2"><div class="card"><h3>${t('jobs')}</h3>${j.senaste.map(x => `<div class="note"><b>${esc(x.namn)}</b> <span class="badge">${x.status}</span> <span class="muted">${fmt(x.start)}</span> <a href="javascript:void(0)" data-log="${x.id}">${t('log')}</a> ${x.status === 'körs' ? `<a href="javascript:void(0)" data-stop="${x.id}">${t('stop')}</a>` : ''}</div>`).join('') || `<span class="muted">${t('nothing_yet')}</span>`}<pre id="joblog"></pre></div>
+   <div class="card"><h3>${t('steps')}</h3><select id="stepsel">${Object.entries(steg).filter(([k, s]) => s.lab === lab).map(([k, s]) => `<option value="${k}">${k} · ${s.kostnad}</option>`).join('')}</select><div class="muted" id="stepdesc" style="margin:6px 0"></div><label class="l">${t('argument')}</label><textarea id="steparg"></textarea><div class="row" style="margin-top:8px"><button class="primary" id="steprun">${t('run')}</button></div></div></div>`;
+  const showLog = async id => { const r = await api(`/api/jobs/${id}?rader=80`); $('#joblog').textContent = r.logg; if (r.status === 'körs') setTimeout(() => showLog(id), 2000); else { await refreshData(); } };
+  $$('[data-log]').forEach(a => a.onclick = () => showLog(a.dataset.log));
+  $$('[data-stop]').forEach(a => a.onclick = async () => { await api(`/api/jobs/${a.dataset.stop}/stop`, { method: 'POST' }); jobsTab(lab, kod); });
+  const upd = () => { $('#stepdesc').textContent = steg[$('#stepsel').value].vad; }; $('#stepsel').onchange = upd; upd();
+  $('#steprun').onclick = () => runStep(lab, kod, $('#stepsel').value, $('#steparg').value.split('\n').map(s => s.trim()).filter(Boolean), steg[$('#stepsel').value].kostnad !== 'gratis');
+  if (j.kors_nu.find(x => x.kod === kod)) showLog(j.kors_nu.find(x => x.kod === kod).id);
+}
+function uploadDialog(lab, kod, mapp) {
+  const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true;
+  inp.onchange = async () => { const fd = new FormData(); fd.append('mapp', mapp || (lab === 'video' ? 'raw' : 'photos')); [...inp.files].forEach(f => fd.append('files', f)); toast('⬆ …'); const r = await api(`/api/batches/${lab}/${kod}/upload`, { method: 'POST', body: fd }); toast(r.filer.join(', ')); batchView(lab, kod); };
+  inp.click();
+}
+async function voiceDialog(lab, kod) {
+  const vs = await api('/api/voices').catch(() => []);
+  $('#tab').innerHTML = `<div class="card" style="max-width:640px"><h3>${t('voice')}</h3><label class="l">${t('pick_voice')}</label><input id="v_id" list="vlist" placeholder="röst-id eller karaktär"><datalist id="vlist">${vs.filter(v => v.id).map(v => `<option value="${v.id}">${esc(v.namn)}</option>`).join('')}</datalist>
+    <label class="l">${t('text')}</label><textarea id="v_text"></textarea><label class="l">${t('filename')}</label><input id="v_name" placeholder="hookA"><div class="row" style="margin-top:8px"><button class="primary" id="v_go">${t('run')}</button></div></div>`;
+  $('#v_go').onclick = () => runStep(lab, kod, 'rost', [$('#v_id').value, $('#v_text').value, $('#v_name').value], true);
+}
+
+/* ---------- Att göra ---------- */
+async function todoView() {
+  crumb([t('nav.todo'), brandLabel()]); document.body.classList.add('nolist');
+  const bs = BATCHES.video.concat(BATCHES.static).filter(inBrand);
+  const withNotes = bs.filter(b => b.oppna_anteckningar);
+  const queued = bs.filter(b => b.publicering && b.publicering.status === 'queued');
+  const toApprove = bs.filter(b => Object.keys(b.varianter).length && b.godkanda.length < Object.keys(b.varianter).length && !b.oppna_anteckningar);
+  const tasks = (await api('/api/tasks').catch(() => [])).filter(x => x.status === 'körs' || x.status === 'startar');
+  const link = b => `${b.lab === 'video' ? '#lab/video' : '#produce/static'}/${b.tagg}/${b.kod}`;
+  $('#content').innerHTML = `<h2>${t('nav.todo')}</h2>
+    <div class="card"><h3>📝 ${t('todo_notes')} (${withNotes.length})</h3>${withNotes.map(b => `<div class="note"><a href="${link(b)}"><b>${b.kod}</b></a> ${esc(b.namn || '')} · ${b.oppna_anteckningar} ${t('open_notes').toLowerCase()} <button class="icon" data-dn="${b.lab}/${b.kod}">✨ ${t('do_notes_short')}</button></div>`).join('') || `<span class="muted">${t('nothing_here')}</span>`}</div>
+    <div class="card"><h3>✓ ${t('todo_approve')} (${toApprove.length})</h3>${toApprove.map(b => `<div class="note"><a href="${link(b)}"><b>${b.kod}</b></a> ${esc(b.namn || '')} · ${b.godkanda.length}/${Object.keys(b.varianter).length} ${t('approved_short')}</div>`).join('') || `<span class="muted">${t('nothing_here')}</span>`}</div>
+    <div class="card"><h3>🚀 ${t('awaiting_publish')} (${queued.length})</h3>${queued.map(b => `<div class="note"><a href="${link(b)}"><b>${b.kod}</b></a> <span class="muted">${fmt(b.publicering.tid)}</span> <button class="icon" data-cp="${b.lab}/${b.kod}">✕ ${t('cancel')}</button></div>`).join('') || `<span class="muted">${t('nothing_here')}</span>`}</div>
+    <div class="card"><h3>✦ ${t('tasks_running')} (${tasks.length})</h3>${tasks.map(x => `<div class="note"><b>${esc(x.uppgift.slice(0, 90))}</b> <span class="muted">${fmt(x.start)} ${x.kod || ''}</span> <button class="icon" data-ts="${x.id}">${t('stop')}</button></div>`).join('') || `<span class="muted">${t('nothing_here')}</span>`}</div>`;
+  $$('[data-dn]').forEach(b => b.onclick = async () => { const r = await api(`/api/batches/${b.dataset.dn}/apply-notes`, { method: 'POST', body: {} }); if (r.status === 'kräver godkännande') { if (!confirm(t('cost_confirm', { cost: r.uppskattning || r.kostnad }))) return; await api(`/api/batches/${b.dataset.dn}/apply-notes`, { method: 'POST', body: { godkann_kostnad: true } }); } toast(t('started')); if (r.id) watchTask(r.id); });
+  $$('[data-cp]').forEach(b => b.onclick = async () => { await api(`/api/batches/${b.dataset.cp}/publish/cancel`, { method: 'POST' }); await refreshData(); todoView(); });
+  $$('[data-ts]').forEach(b => b.onclick = async () => { await api(`/api/tasks/${b.dataset.ts}/stop`, { method: 'POST' }); todoView(); });
+}
+
+/* ---------- Producera (Static Lab + steg + röster) ---------- */
+async function produceView(a, b, c) {
+  if (a === 'static' && c) { crumb([t('nav.produce'), brandLabel(), c]); document.body.classList.remove('nolist'); batchList('static'); return batchView('static', c); }
+  document.body.classList.remove('nolist'); batchList('static');
+  crumb([t('nav.produce'), brandLabel()]);
+  const steg = await api('/api/steg');
+  const groups = { video: [], static: [] }; Object.entries(steg).forEach(([k, s]) => (groups[s.lab] || groups.video).push([k, s]));
+  $('#content').innerHTML = `<h2>${t('nav.produce')}</h2><div class="muted" style="margin-bottom:14px">${t('produce_sub')}</div>
+    <div class="grid2"><div class="card"><h3>🎨 ${t('static_lab')}</h3><div class="muted">${t('static_lab_sub')}</div><div class="row" style="margin-top:10px"><button class="primary" id="newstatic">＋ ${t('new_batch')}</button></div></div>
+    <div class="card"><h3>🎬 ${t('video_lab')}</h3><div class="muted">${t('video_lab_sub')}</div><div class="row" style="margin-top:10px"><a href="#lab/video"><button>${t('nav.editing')} →</button></a></div></div></div>
+    <div class="card"><h3>${t('steps')}</h3><table><tr><th>${t('step')}</th><th>${t('cost')}</th><th></th></tr>${['video', 'static'].map(l => `<tr><td colspan="3" class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.06em">${t(l + '_lab')}</td></tr>` + groups[l].map(([k, s]) => `<tr><td><b>${k}</b><br><span class="muted" style="font-size:12px">${esc(s.vad)}</span></td><td><span class="badge ${s.kostnad === 'gratis' ? 'ok' : 'warn'}">${s.kostnad}</span></td><td></td></tr>`).join('')).join('')}</table></div>`;
+  $('#newstatic').onclick = () => newBatchForm('static');
+}
+
+/* ---------- Swaps ---------- */
+async function swapsView(part) {
+  document.body.classList.add('nolist');
+  crumb(['Swaps', { library: 'Library', mine: 'Mine', characters: 'Characters', rooms: 'Rooms' }[part] || 'Library', brandLabel()]);
+  if (part === 'characters' || part === 'rooms') return cardsView(part);
+  const all = await api('/api/swaps' + (BRAND ? '?tagg=' + BRAND : ''));
+  const items = part === 'mine' ? all.filter(x => x.godkand) : all;
+  $('#content').innerHTML = `<div class="row top"><div><h2>${part === 'mine' ? 'Mine' : 'Library'}</h2><span class="muted">${part === 'mine' ? t('swaps_mine_sub') : t('swaps_library_sub')}</span></div><div class="row"><button class="primary" id="newswap">⇄ ${t('new_swap')}</button></div></div>
+    <div class="gallery">${items.map(x => `<a class="g" href="#lab/video/${x.tagg}/${x.kod}"><video src="/media/video/${x.kod}/Exports/${x.fil}${TOKEN ? '?token=' + encodeURIComponent(TOKEN) : ''}" muted preload="metadata" onmouseenter="this.play()" onmouseleave="this.pause()"></video><div class="cap"><b>${x.kod} · ${x.variant} v${x.version}</b>${x.godkand ? '✓ ' + t('approved_short') + ' · ' : ''}${fmt(x.andrad)}</div></a>`).join('') || `<div class="muted">${t('nothing_yet')}</div>`}</div>`;
+  $('#newswap').onclick = () => newSwapForm();
+}
+function newSwapForm() {
+  const b = curBrand();
+  $('#content').innerHTML = `<div class="card" style="max-width:700px"><h3>⇄ ${t('new_swap')}</h3><div class="muted" style="margin-bottom:10px">${t('swap_sub')}</div>
+    <label class="l">${t('tag')}</label><input id="sw_tag" value="${b ? b.tagg : ''}" placeholder="P007">
+    <label class="l">${t('swap_source')}</label><input id="sw_url" placeholder="https://www.tiktok.com/… · https://www.facebook.com/ads/library/… · eller ladda upp nedan">
+    <div class="row" style="margin:8px 0"><button id="sw_file">⬆ ${t('upload_video')}</button><span class="muted" id="sw_fname"></span></div>
+    <label class="l">${t('swap_wish')}</label><textarea id="sw_text" placeholder="${t('swap_wish_placeholder')}"></textarea>
+    <div class="row" style="margin-top:10px"><button class="primary" id="sw_go">${t('create_and_ask')}</button></div></div>`;
+  let file = null;
+  $('#sw_file').onclick = () => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'video/*,image/*'; inp.onchange = () => { file = inp.files[0]; $('#sw_fname').textContent = file.name; }; inp.click(); };
+  $('#sw_go').onclick = async () => {
+    const tagg = $('#sw_tag').value.trim(); if (!tagg) return;
+    const url = $('#sw_url').value.trim(), wish = $('#sw_text').value.trim();
+    const nb = await api('/api/batches', { method: 'POST', body: { tagg, kod: '', lab: 'video', brief: `# Format swap\n\nOriginal: ${url || (file ? 'reference/' + file.name : '–')}\n\n${wish}` } });
+    await api(`/api/batches/video/${nb.kod}/name`, { method: 'PUT', body: { namn: 'Swap: ' + (wish.slice(0, 40) || url.slice(0, 40)) } });
+    if (file) { const fd = new FormData(); fd.append('mapp', 'reference'); fd.append('files', file); await api(`/api/batches/video/${nb.kod}/upload`, { method: 'POST', body: fd }); }
+    await refreshData(); location.hash = `#lab/video/${tagg}/${nb.kod}`;
+    setTimeout(() => sendToClaude(t('swap_prompt', { kod: nb.kod, url: url || ('reference/' + (file ? file.name : '')), wish })), 400);
+  };
+}
+
+/* ---------- kort: Characters, Rooms, Personas, Catalog ---------- */
+async function cardsView(kind) {
+  const b = curBrand();
+  const titles = { characters: 'Characters', rooms: 'Rooms', personas: 'Personas', catalog: 'Catalog' };
+  if (!b) { $('#content').innerHTML = `<h2>${titles[kind]}</h2><div class="card muted">${t('pick_brand_first')}</div>`; return; }
+  const cards = await api(`/api/brands/${b.tagg}/${kind}`);
+  const fields = { characters: ['ålder', 'kön', 'utseende', 'kläder', 'röst'], rooms: ['plats', 'ljus', 'tid på dygnet', 'detaljer'], personas: ['ålder', 'livssituation', 'problem', 'awareness', 'invändningar'], catalog: ['pris', 'erbjudande', 'färg', 'mått', 'länk'] }[kind];
+  $('#content').innerHTML = `<div class="row top"><div><h2>${titles[kind]} <span class="muted">${b.tagg}</span></h2><span class="muted">${t('cards_sub_' + kind)}</span></div><button class="primary" id="addcard">＋ ${t('new_card')}</button></div>
+    <div class="grid3">${cards.map((c, i) => `<div class="kcard"><div class="img">${c.bilder[0] ? `<img src="${brandImg(b.tagg, kind, c.bilder[0])}">` : '🖼'}</div><div class="body"><b>${esc(c.namn)}</b><p>${esc(c.beskrivning)}</p><div class="row"><button class="icon" data-edit="${i}">✎</button><button class="icon" data-img="${i}">⬆</button><button class="icon" data-use="${i}">✦</button><button class="icon danger" data-del="${i}">🗑</button></div></div></div>`).join('')}</div>
+    ${!cards.length ? `<div class="muted" style="margin-top:10px">${t('nothing_yet')}</div>` : ''}`;
+  const save = async () => { await api(`/api/brands/${b.tagg}/${kind}`, { method: 'PUT', body: { kort: cards } }); cardsView(kind); };
+  const edit = i => {
+    const c = cards[i] || { id: '', namn: '', beskrivning: '', bilder: [], falt: {} };
+    $('#content').innerHTML = `<div class="card" style="max-width:640px"><h3>${i == null ? t('new_card') : esc(c.namn)}</h3><label class="l">${t('name')}</label><input id="k_name" value="${esc(c.namn)}"><label class="l">${t('description')}</label><textarea id="k_desc">${esc(c.beskrivning)}</textarea>
+      ${fields.map(f => `<label class="l">${f}</label><input data-f="${f}" value="${esc(c.falt[f] || '')}">`).join('')}
+      ${c.bilder.length ? `<label class="l">${t('images')}</label><div class="row">${c.bilder.map(im => `<img src="${brandImg(b.tagg, kind, im)}" style="width:70px;height:70px;object-fit:cover;border-radius:8px">`).join('')}</div>` : ''}
+      <div class="row" style="margin-top:12px"><button class="primary" id="k_save">${t('save')}</button><button id="k_cancel">${t('cancel')}</button></div></div>`;
+    $('#k_save').onclick = () => { c.namn = $('#k_name').value; c.beskrivning = $('#k_desc').value; c.falt = {}; $$('[data-f]').forEach(x => { if (x.value) c.falt[x.dataset.f] = x.value; }); if (i == null) cards.push(c); save(); };
+    $('#k_cancel').onclick = () => cardsView(kind);
+  };
+  $('#addcard').onclick = () => edit(null);
+  $$('[data-edit]').forEach(x => x.onclick = () => edit(+x.dataset.edit));
+  $$('[data-del]').forEach(x => x.onclick = () => { if (confirm(t('confirm_delete_card'))) { cards.splice(+x.dataset.del, 1); save(); } });
+  $$('[data-img]').forEach(x => x.onclick = () => { const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.multiple = true; inp.onchange = async () => { const fd = new FormData(); [...inp.files].forEach(f => fd.append('files', f)); const r = await api(`/api/brands/${b.tagg}/${kind}/upload`, { method: 'POST', body: fd }); cards[+x.dataset.img].bilder.push(...r.filer); save(); }; inp.click(); });
+  $$('[data-use]').forEach(x => x.onclick = () => { const c = cards[+x.dataset.use]; $('#ctext').value = t('use_card_prompt', { kind: titles[kind], name: c.namn }); $('#ctext').focus(); });
+}
+
+/* ---------- Nycklar och brands ---------- */
+async function keysView(sub) {
+  crumb([t('nav.keys')]); document.body.classList.add('nolist');
+  const s = await api('/api/settings'); SETTINGS = s;
+  if (sub === 'new') {
+    $('#content').innerHTML = `<div class="card" style="max-width:640px"><h3>＋ ${t('new_brand')}</h3><label class="l">${t('tag')}</label><input id="b_tag" placeholder="P008"><label class="l">${t('brand_name')}</label><input id="b_name" placeholder="norwik"><label class="l">${t('product_name')}</label><input id="b_prod" placeholder="Pannband med hörlurar">
+      <div class="row" style="margin-top:12px"><button class="primary" id="b_go">${t('create')}</button></div><div class="muted" style="margin-top:8px;font-size:12px">${t('new_brand_help')}</div></div>`;
+    $('#b_go').onclick = async () => {
+      const tagg = $('#b_tag').value.trim().toUpperCase(), brand = $('#b_name').value.trim().toLowerCase().replace(/[^a-z0-9åäö-]/g, ''), prod = $('#b_prod').value.trim(); if (!tagg || !brand) return;
+      const mall = await api('/api/knowledge/products/_mall').catch(() => ({ text: '' }));
+      const body = (mall.text || '').replace(/^\(.*\n\n/s, '').replace('<Brand>', brand).replace('<TAGG>', tagg).replace('<Produkt>', prod) || `# ${brand} · ${tagg} · ${prod}\n`;
+      await api('/api/knowledge/products/' + tagg, { method: 'PUT', body: { brand, text: body } });
+      await refreshData(); BRAND = tagg; localStorage.brand = tagg; brandCard(); location.hash = '#knowledge/products/' + tagg;
+    };
+    return;
+  }
+  const mcpUrl = s.bas_url.replace(/\/$/, '') + '/mcp';
+  $('#content').innerHTML = `<h2>${t('nav.keys')}</h2><div class="grid2">
+    <div class="card"><h3>${t('keys')}</h3><table>${Object.entries(s.nycklar).map(([k, v]) => `<tr><td>${v.namn}<br><span class="muted" style="font-size:11px">${k}</span></td><td><span class="badge ${v.satt ? 'approved' : ''}">${v.satt ? t('key_set') : t('key_missing')}</span></td><td><input data-k="${k}" type="password" placeholder="${t('key_value')}"></td><td><button data-ks="${k}">${t('save')}</button></td></tr>`).join('')}</table><div class="muted" style="font-size:12px;margin-top:8px">${t('keys_help')}</div></div>
+    <div class="card"><h3>Brands</h3><table>${BRANDS.map(b => `<tr><td><span style="background:${hue(b.tagg)};width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:10px;color:#fff;margin-right:6px">${initials(b.namn)}</span><b>${esc(b.namn)}</b> <span class="muted">${b.tagg}</span></td><td class="muted">${b.batcher.video} video · ${b.batcher.static} static</td><td>${b.profil ? `<a href="#knowledge/products/${b.tagg}">${t('brand_profile')}</a>` : `<a href="#knowledge/products/${b.tagg}">${t('create_profile')}</a>`}</td></tr>`).join('')}</table><div class="row" style="margin-top:10px"><a href="#keys/new"><button class="primary">＋ ${t('new_brand')}</button></a></div></div>
+    <div class="card"><h3>${t('credits')}</h3><pre id="credits">…</pre></div>
+    <div class="card"><h3>${t('mcp')}</h3><div class="muted">${t('mcp_help_short')}</div><pre>${mcpUrl}?token=&lt;din token&gt;</pre><div class="row"><a href="#settings"><button>${t('settings')} →</button></a></div></div></div>`;
+  $$('[data-ks]').forEach(b => b.onclick = async () => { await api('/api/keys', { method: 'PUT', body: { namn: b.dataset.ks, varde: document.querySelector(`[data-k="${b.dataset.ks}"]`).value } }); toast(t('saved')); keysView(); creditLines(); });
+  api('/api/credits').then(c => { $('#credits').textContent = JSON.stringify(c.leverantorer, null, 1); });
+}
+async function creditLines() {
+  try {
+    const c = await api('/api/credits');
+    const lines = Object.entries(c.leverantorer).filter(([k, v]) => v && typeof v === 'object' && !v.fel && (v.credits != null || v.tecken_kvar != null || v.saldo != null || v.balance != null || v.plan || v.info)).map(([k, v]) => { const n = v.credits ?? v.tecken_kvar ?? v.saldo ?? v.balance; const unit = v.credits != null ? 'credits' : v.tecken_kvar != null ? t('chars') : ''; return `<div><b>${{ elevenlabs: 'ElevenLabs', kie: 'Kie', anthropic: 'Anthropic', gemini: 'Gemini', openai: 'OpenAI' }[k] || k}</b> – ${n != null ? Math.round(n).toLocaleString() + ' ' + unit : (v.plan || v.info ? '✓' : '–')}</div>`; });
+    $('#creditlines').innerHTML = lines.join('');
+  } catch { }
+}
+
+/* ---------- Inställningar ---------- */
+async function settingsView() {
+  crumb([t('settings')]); document.body.classList.add('nolist');
+  const s = await api('/api/settings'); SETTINGS = s;
+  const provs = s.leverantorer;
+  $('#content').innerHTML = `<h2>${t('settings')}</h2><div class="grid2">
+   <div class="card"><h3>${t('studio')}</h3><label class="l">${t('studio_name')}</label><input id="s_name" value="${esc(s.studio_namn)}"><label class="l">${t('base_url')}</label><input id="s_url" value="${esc(s.bas_url)}">
+     <label class="l">${t('language')}</label><select id="s_lang">${['sv', 'en', 'no', 'da'].map(l => `<option ${s.sprak === l ? 'selected' : ''}>${l}</option>`).join('')}</select>
+     <label class="l">${t('captions')}</label><div class="row"><select id="s_capstyle" style="width:auto">${['box', 'outline', 'red', 'none'].map(x => `<option ${s.captions.style === x ? 'selected' : ''}>${x}</option>`).join('')}</select><input id="s_capsize" type="number" value="${s.captions.size}" style="width:80px"><input id="s_capy" type="number" step="0.01" value="${s.captions.y}" style="width:90px"></div>
+     <label class="l">${t('webhook')}</label><input id="s_webhook" value="${esc(s.publicering.webhook)}"><label class="l">${t('notion_db')}</label><input id="s_notion" value="${esc(s.publicering.notion_database_id)}">
+     <div class="row" style="margin-top:10px"><button class="primary" id="s_save">${t('save')}</button></div></div>
+   <div class="card"><h3>${t('models')}</h3><table>${Object.entries(s.modeller).map(([f, m]) => `<tr><td>${t('functions.' + f)}</td><td><select data-f="${f}" class="mprov">${['auto', ...Object.keys(provs)].filter(p => p === 'auto' || provs[p].funktioner.includes(f)).map(p => `<option ${m.provider === p ? 'selected' : ''} value="${p}">${p}${provs[p] && !provs[p].klar ? ' (' + t('key_missing') + ')' : ''}</option>`).join('')}</select></td><td><input data-f="${f}" class="mmodel" value="${esc(m.model)}" placeholder="modell"></td></tr>`).join('')}</table><div class="row" style="margin-top:10px"><button class="primary" id="m_save">${t('save')}</button></div></div>
+  </div>`;
+  $('#s_save').onclick = async () => { await api('/api/settings', { method: 'PUT', body: { studio_namn: $('#s_name').value, bas_url: $('#s_url').value, sprak: $('#s_lang').value, captions: { ...s.captions, style: $('#s_capstyle').value, size: +$('#s_capsize').value, y: +$('#s_capy').value }, publicering: { webhook: $('#s_webhook').value, notion_database_id: $('#s_notion').value } } }); toast(t('saved')); $('#brandname').textContent = $('#s_name').value; $('#logo_g').textContent = ($('#s_name').value[0] || 'S').toUpperCase(); };
+  $('#m_save').onclick = async () => { const m = {}; $$('.mprov').forEach(sel => { m[sel.dataset.f] = { provider: sel.value, model: document.querySelector(`.mmodel[data-f="${sel.dataset.f}"]`).value }; }); await api('/api/settings', { method: 'PUT', body: { modeller: m } }); toast(t('saved')); };
+}
+
+/* ---------- kunskap (regler, skills, produkter, research, guld) ---------- */
+async function knowledgeView() {
+  const k = await api('/api/knowledge');
+  const part = location.hash.split('/')[1] || 'rules';
+  document.body.classList.remove('nolist');
+  crumb([t('knowledge'), t(part === 'gold' ? 'gold' : part)]);
+  $('#list').innerHTML = `<input id="ksearch" placeholder="${t('search_knowledge')}"><div style="margin-top:8px">${[['rules', t('rules')], ['skills', t('skills')], ['products', t('products')], ['research', t('research')], ['gold', t('gold')]].map(([p, l]) => `<a href="#knowledge/${p}" class="bitem ${part === p ? 'active' : ''}"><b>${l}</b></a>`).join('')}</div>`;
+  $('#ksearch').onchange = async e => { const r = await api('/api/knowledge/search?ord=' + encodeURIComponent(e.target.value)); $('#content').innerHTML = r.map(h => `<div class="card"><h3>${esc(h.kalla)} · ${esc(h.avsnitt)}</h3><pre>${esc(h.text)}</pre></div>`).join('') || `<div class="muted">${t('nothing_here')}</div>`; };
+  const c = $('#content');
+  const editor = (title, text, onsave, extra = '') => { c.innerHTML = `<div class="card"><div class="row top"><h3 style="margin:0">${esc(title)}</h3>${extra}</div><textarea class="code" id="ked">${esc(text)}</textarea><div class="row" style="margin-top:8px"><button class="primary" id="ksave">${t('save')}</button></div></div>`; $('#ksave').onclick = async () => { await onsave($('#ked').value); toast(t('saved')); refreshData(); }; };
+  if (part === 'rules') {
+    const which = location.hash.split('/')[2] || 'annonsregler';
+    const r = await api('/api/knowledge/rules/' + which);
+    editor('regler/' + which + '.md', r.text, txt => api('/api/knowledge/rules/' + which, { method: 'PUT', body: { text: txt } }),
+      `<select style="width:auto" onchange="location.hash='#knowledge/rules/'+this.value">${(k.regler || []).map(x => `<option ${x === which ? 'selected' : ''}>${x}</option>`).join('')}</select>`);
+  } else if (part === 'skills') {
+    const name = location.hash.split('/')[2];
+    if (!name) { c.innerHTML = k.skills.map(s => `<div class="card"><h3><a href="#knowledge/skills/${s.namn}">${s.namn}</a></h3><div class="muted">${esc(s.beskrivning)}</div>${s.referenser.length ? `<div class="muted" style="font-size:12px">references/: ${s.referenser.map(r => `<a href="#knowledge/skills/${s.namn}/references/${r}">${r}</a>`).join(', ')}</div>` : ''}</div>`).join('') + `<div class="card"><button id="newskill">＋ skill</button></div>`; $('#newskill').onclick = () => { const n = prompt('namn'); if (n) location.hash = '#knowledge/skills/' + n; }; }
+    else { const fil = location.hash.split('/').slice(3).join('/') || 'SKILL.md'; const r = await api(`/api/knowledge/skills/${name}?fil=${fil}`); editor(`skills/${name}/${fil}`, r.text.startsWith('(') ? `---\nname: ${name}\ndescription: ""\n---\n\n# ${name}\n` : r.text, txt => api(`/api/knowledge/skills/${name}?fil=${fil}`, { method: 'PUT', body: { text: txt } })); }
+  } else if (part === 'products') {
+    const tag = location.hash.split('/')[2];
+    if (!tag) { c.innerHTML = `<div class="card">${k.produkter.map(p => `<div class="note"><a href="#knowledge/products/${p.tagg}">${p.tagg}</a> · ${esc(p.titel)} <span class="muted">(${p.fil}.md)</span></div>`).join('') || ''}<div class="row" style="margin-top:10px"><a href="#keys/new"><button>＋ ${t('new_brand')}</button></a></div></div>`; }
+    else { const r = await api('/api/knowledge/products/' + tag); const ex = k.produkter.find(p => p.tagg === tag); const brand = ex ? ex.fil.split('-').slice(1).join('-') : ''; editor(`produkter/${tag}${brand ? '-' + brand : ''}.md`, r.text.startsWith('(') ? r.text.split('\n').slice(2).join('\n') : r.text, txt => api('/api/knowledge/products/' + tag, { method: 'PUT', body: { brand: brand || (prompt(t('brand_name')) || 'brand'), text: txt } })); }
+  } else if (part === 'research') {
+    const tag = location.hash.split('/')[2], fil = location.hash.split('/').slice(3).join('/');
+    if (!tag) { c.innerHTML = `<div class="card">${BRANDS.map(p => `<div class="note"><a href="#knowledge/research/${p.tagg}">${p.tagg}</a> · ${esc(p.namn)}</div>`).join('')}</div>`; }
+    else if (!fil) { const r = await api('/api/knowledge/research/' + tag); c.innerHTML = `<div class="card"><h3>research/${tag}</h3>${r.filer.filter(f => /\.(md|txt|json)$/.test(f)).map(f => `<div class="note"><a href="#knowledge/research/${f}">${f}</a></div>`).join('') || `<span class="muted">${t('nothing_yet')}</span>`}<div class="row" style="margin-top:10px"><button id="newr">＋ voc.md</button></div></div>`; $('#newr').onclick = () => location.hash = `#knowledge/research/${tag}/voc.md`; }
+    else { const r = await api(`/api/knowledge/research/${tag}?fil=${encodeURIComponent(fil)}`); editor('research/' + fil, r.text.startsWith('(') ? '' : r.text, txt => api('/api/knowledge/research/' + tag, { method: 'PUT', body: { fil: fil.replace(tag + '/', ''), text: txt } })); }
+  } else if (part === 'gold') {
+    const r = await api('/api/knowledge/gold'); c.innerHTML = `<div class="card"><pre>${esc(r.text || (r.filer || []).join('\n'))}</pre></div>`;
+  }
+}
+
+/* ---------- Claude-panelen ---------- */
+let CTHREAD = localStorage.cthread || '', CWATCH = null;
+const cstore = () => JSON.parse(localStorage.cmsgs || '{}');
+function claudeSys(text) { const m = cstore(); (m[CTHREAD || '_'] = m[CTHREAD || '_'] || []).push({ who: 'sys', text }); localStorage.cmsgs = JSON.stringify(m); renderClaude(); }
+function claudeCtx() { const [root, a, b, c] = location.hash.split('/'); $('#cctx').textContent = c ? `${t('context')}: ${c}` : BRAND ? `${t('context')}: ${BRAND}` : ''; }
+async function renderClaude() {
+  const ts = await api('/api/tasks').catch(() => []);
+  const sel = $('#cthread');
+  sel.innerHTML = `<option value="">${t('new_thread')}</option>` + ts.map(x => `<option value="${x.id}" ${x.id === CTHREAD ? 'selected' : ''}>${esc(x.uppgift.slice(0, 60))}${x.status === 'körs' ? ' ⏳' : ''}</option>`).join('');
+  const msgs = cstore()[CTHREAD || '_'] || [];
+  const box = $('#cmsgs');
+  box.innerHTML = msgs.map(m => `<div class="msg ${m.who}">${m.who === 'ai' ? md(m.text) : esc(m.text)}${m.tools ? `<div class="tools">${esc(m.tools)}</div>` : ''}</div>`).join('') || `<div class="msg sys">${t('claude_intro')}</div>`;
+  box.scrollTop = box.scrollHeight;
+}
+const md = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>').replace(/(https?:\/\/[^\s)]+)/g, '<a href="$1" target="_blank">$1</a>');
+$('#cthread').onchange = e => { CTHREAD = e.target.value; localStorage.cthread = CTHREAD; renderClaude(); if (CTHREAD) watchTask(CTHREAD); };
+$('#cnew').onclick = () => { CTHREAD = ''; localStorage.cthread = ''; const m = cstore(); delete m._; localStorage.cmsgs = JSON.stringify(m); renderClaude(); };
+$('#csend').onclick = () => sendToClaude($('#ctext').value.trim());
+$('#ctext').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#csend').click(); } };
+$('#cattach').onclick = () => { const [root, a, b, c] = location.hash.split('/'); if (!c) return toast(t('open_batch_first')); const lab = root === '#produce' ? 'static' : 'video'; uploadDialog(lab, c); };
+async function sendToClaude(text) {
+  if (!text) return;
+  const [root, a, b, c] = location.hash.split('/');
+  const lab = root === '#produce' ? 'static' : 'video';
+  const m = cstore(); const key = CTHREAD || '_';
+  (m[key] = m[key] || []).push({ who: 'me', text }); localStorage.cmsgs = JSON.stringify(m);
+  $('#ctext').value = ''; renderClaude();
+  const body = { uppgift: (BRAND && !c ? `[Brand ${BRAND}] ` : '') + text, kod: c || '', lab, modell: (SETTINGS && SETTINGS.modeller.agent.model) || 'opus', godkann_kostnad: $('#ccost').checked, fortsatt: CTHREAD };
+  const r = await api('/api/tasks', { method: 'POST', body });
+  if (!CTHREAD) { const mm = cstore(); mm[r.id] = mm._ || []; delete mm._; localStorage.cmsgs = JSON.stringify(mm); CTHREAD = r.id; localStorage.cthread = r.id; }
+  $('#ccost').checked = false;
+  renderClaude(); watchTask(r.id);
+}
+function watchTask(id) {
+  if (CWATCH) clearTimeout(CWATCH);
+  const poll = async () => {
+    const r = await api(`/api/tasks/${id}`).catch(() => null); if (!r) return;
+    const m = cstore(); const arr = m[id] = m[id] || [];
+    const last = arr[arr.length - 1];
+    if (r.status === 'körs' || r.status === 'startar') {
+      const txt = `⏳ ${t('working')}… ${(r.verktyg || []).slice(-3).join('\n')}`;
+      if (last && last.who === 'wait') last.text = txt; else arr.push({ who: 'wait', text: txt });
+      localStorage.cmsgs = JSON.stringify(m); if (CTHREAD === id) renderClaude();
+      CWATCH = setTimeout(poll, 2500);
+    } else {
+      if (last && last.who === 'wait') arr.pop();
+      if (!arr.some(x => x.done === r.slut)) arr.push({ who: 'ai', text: r.svar || (r.status === 'fel' ? '⚠ ' + (r.fel || r.status) : r.status), tools: (r.verktyg || []).length ? `${(r.verktyg || []).length} ${t('tools').toLowerCase()}` : '', done: r.slut });
+      localStorage.cmsgs = JSON.stringify(m); if (CTHREAD === id) renderClaude(); refreshData().then(() => { const [root, a, b, c] = location.hash.split('/'); if (c) route(); });
+    }
+  };
+  poll();
+}
+document.body.classList.toggle('noclaude', localStorage.noclaude === '1');
+$('#toggleclaude').onclick = () => { if (window.innerWidth <= 1100) document.body.classList.toggle('showclaude'); else { document.body.classList.toggle('noclaude'); localStorage.noclaude = document.body.classList.contains('noclaude') ? '1' : '0'; } };
+$('#togglelist').onclick = () => document.body.classList.toggle('nolist');
+
+/* ---------- routing ---------- */
+async function route() {
+  nav(); claudeCtx();
+  const [root, a, b, c] = location.hash.split('/');
+  try {
+    if (root === '#hq' || root === '' || root === '#') return hqView();
+    if (root === '#todo') return todoView();
+    if (root === '#produce') return produceView(a, b, c);
+    if (root === '#swaps') return swapsView(a || 'library');
+    if (root === '#brand') { document.body.classList.add('nolist'); crumb(['Brand', a === 'personas' ? 'Personas' : 'Catalog', brandLabel()]); return cardsView(a === 'personas' ? 'personas' : 'catalog'); }
+    if (root === '#keys') return keysView(a);
+    if (root === '#knowledge') return knowledgeView();
+    if (root === '#settings') return settingsView();
+    document.body.classList.remove('nolist');
+    batchList('video'); crumb([t('nav.editing'), brandLabel()]);
+    if (c) return batchView('video', c);
+    $('#content').innerHTML = `<div class="card"><h3>${t('nav.editing')}</h3><div class="muted">${t('editing_empty')}</div><div class="row" style="margin-top:10px"><button class="primary" id="e_new">＋ ${t('new_batch')}</button><button id="e_swap">⇄ ${t('new_swap')}</button></div></div>`;
+    $('#e_new').onclick = () => newBatchForm('video'); $('#e_swap').onclick = () => newSwapForm();
+  } catch (e) { console.error(e); }
+}
+window.addEventListener('hashchange', () => { VAR = null; COMPARE = null; TAB = 'stage'; route(); });
+(async () => {
+  if (TOKEN) document.cookie = 'studio_token=' + TOKEN + ';path=/;SameSite=Lax';
+  await loadLang();
+  try { ME = await api('/api/me'); $('#brandname').textContent = ME.namn || 'Studio'; $('#logo_g').textContent = (ME.namn || 'S')[0].toUpperCase(); $('#loggedin').textContent = `${t('logged_in')}: ${ME.login} (${ME.role})`; } catch { }
+  await refreshData(); creditLines(); renderClaude();
+  if (!location.hash) location.hash = '#hq';
+  route();
+  setInterval(async () => { await refreshData(); }, 6000);
+  setInterval(creditLines, 60000);
+  if (CTHREAD) watchTask(CTHREAD);
+})();
