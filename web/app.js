@@ -358,7 +358,7 @@ async function keysView(sub) {
     $('#content').innerHTML = `<div class="card" style="max-width:640px"><h3>＋ ${t('new_brand')}</h3><label class="l">${t('tag')}</label><input id="b_tag" placeholder="P008"><label class="l">${t('brand_name')}</label><input id="b_name" placeholder="norwik"><label class="l">${t('product_name')}</label><input id="b_prod" placeholder="Pannband med hörlurar">
       <div class="row" style="margin-top:12px"><button class="primary" id="b_go">${t('create')}</button></div><div class="muted" style="margin-top:8px;font-size:12px">${t('new_brand_help')}</div></div>`;
     $('#b_go').onclick = async () => {
-      const tagg = $('#b_tag').value.trim().toUpperCase(), brand = $('#b_name').value.trim().toLowerCase().replace(/[^a-z0-9åäö-]/g, ''), prod = $('#b_prod').value.trim(); if (!tagg || !brand) return;
+      const tagg = $('#b_tag').value.trim().toUpperCase(), brand = $('#b_name').value.trim().toLowerCase().replace(/[^a-z0-9åäö-]/g, ''), prod = $('#b_prod').value.trim(); if (!tagg || !brand) { alert(t('new_brand_missing')); (tagg ? $('#b_name') : $('#b_tag')).focus(); return; }
       const mall = await api('/api/knowledge/products/_mall').catch(() => ({ text: '' }));
       const body = (mall.text || '').replace(/^\(.*\n\n/s, '').replace('<Brand>', brand).replace('<TAGG>', tagg).replace('<Produkt>', prod) || `# ${brand} · ${tagg} · ${prod}\n`;
       await api('/api/knowledge/products/' + tagg, { method: 'PUT', body: { brand, text: body } });
