@@ -194,6 +194,17 @@ def swap_andra(kod: str, swap_id: str, onskan: str = "", val: dict | None = None
     return J(SW.update(kod, swap_id, onskan=onskan or None, val=val, modell=modell or None, sekunder=sekunder or None, plan=plan))
 
 
+@server.tool(description="GRATIS: använd swappens startbild med mjuk inzoomning i stället för AI-video. För scener där inget rör sig. zoom 0.03 = 3 %, 0 = helt still. Är det en scen i en hel video sätts videon ihop igen.")
+def swap_stillbild(kod: str, swap_id: str, zoom: float = 0.03) -> str:
+    from .video import swap as SW, multi as MU
+    if jobs.running_for(kod):
+        return J({"status": "upptagen", "jobb": jobs.running_for(kod)})
+    s = SW.stillbild(kod, swap_id, zoom, log=lambda *_: None)
+    if s.get("flera"):
+        MU.starta(kod, s["flera"]["id"], "satt")
+    return J(s)
+
+
 @server.tool(description="Flera delar, steg 1: byt flera scener i en HEL video, resten och originalljudet står kvar. kalla = länk, sökväg eller 'library:<KOD>/Exports/<fil>'. Hittar scenerna och returnerar dem med nr, start, slut och pris. Gratis.")
 def flera_ny(tagg: str, kalla: str, onskan: str = "", kod: str = "", val: dict | None = None, modell: str = "bytedance/seedance-2-mini") -> str:
     from .video import multi as MU

@@ -113,6 +113,24 @@ class Kor(unittest.TestCase):
         with Image.open(SW._dir(self.kod, self.s["id"]) / "startbild.png") as im:
             self.assertEqual(im.format, "PNG")
 
+    def test_stillbild_ar_gratis_mjuk_och_sparar_ai_videon(self):
+        s, fel, _, _ = self.kor([9])
+        d, innan = SW._dir(self.kod, self.s["id"]), s["kostnad"]["verklig"]
+        im = Image.new("RGB", (1530, 2720), "gray")
+        im.paste("red", (565, 1160, 965, 1560))
+        im.save(d / "startbild.png")
+        s = SW.stillbild(self.kod, self.s["id"], 0.1, log=lambda *_: None)
+        self.assertEqual((s["kostnad"]["verklig"], s["status"]), (innan, "att_granska"))
+        self.assertTrue((d / "result_ai.mp4").exists())
+        self.assertAlmostEqual(SW.probe(d / "result.mp4")["langd"], 4, delta=0.1)
+        bredd = []
+        for t in (0, 1, 2, 3, 3.9):
+            f = SW.frame_at(d / "result.mp4", t, d / "t.png", width=360)
+            with Image.open(f) as r:
+                bredd.append(sum(1 for x in range(360) if r.convert("RGB").getpixel((x, 320))[1] < 60))
+        self.assertEqual(bredd, sorted(bredd))
+        self.assertAlmostEqual(bredd[-1] / bredd[0], 1.1, delta=0.03)
+
     def test_godkand_startbild_betalas_inte_tva_ganger(self):
         self.kor([9], trasig=True)
         s, fel, kie, _ = self.kor([9])

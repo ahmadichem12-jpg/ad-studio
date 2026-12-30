@@ -175,7 +175,7 @@ async function swapView(kod, sid) {
   const m = await models();
   crumb([t('nav.produce'), 'Create', kod, s.namn || sid]);
   const p = s.plan || {}, q = s.qa, running = s.jobb;
-  const med = f => mediaUrl('video', kod, `swaps/${sid}/${f}`);
+  const med = f => { const u = mediaUrl('video', kod, `swaps/${sid}/${f}`); return u + (u.includes('?') ? '&' : '?') + 'v=' + encodeURIComponent(s.andrad || ''); };
   const card = (k, title, obj) => `<div class="pc ${obj && obj.byts ? 'on' : ''}"><div class="ttl">${title} ${obj ? (obj.byts ? `<span class="badge approved">${t('sw.changes')}</span>` : `<span class="badge">${t('sw.stays')}</span>`) : ''}</div><textarea data-plan="${k}" rows="2">${esc(obj ? obj.till : '')}</textarea></div>`;
   $('#content').innerHTML = `<div class="row top"><div><h2>⇄ ${esc(s.namn || s.onskan || sid)} ${badgeSt(s.status)}</h2><span class="muted">${kod} · ${s.kalla.typ}: ${esc(s.kalla.lank || '')} · ${s.kalla.start}s–${s.kalla.slut}s · ${s.kalla.bredd}×${s.kalla.hojd} (${s.aspect})</span></div>
      <div class="row">${s.flera ? `<a href="#lab/video/${s.tagg}/${kod}/flera/${s.flera.id}"><button class="primary">← ${t('fl.back')}</button></a>` : ''}<a href="#produce/create"><button>＋ ${t('cr.new')}</button></a>${s.flera ? '' : '<button class="danger" id="sw_del">🗑</button>'}</div></div>
@@ -184,7 +184,7 @@ async function swapView(kod, sid) {
     <div class="card"><h3>${t('sw.startimage')}</h3>${s.steg.startbild ? `<img src="${med('startbild.png')}">` : `<div class="ph">${t('sw.not_yet')}</div>`}</div>
     <div class="card ${s.status === 'godkand' ? 'appr' : ''}"><h3>${t('sw.result')}</h3>${s.steg.video ? `<video src="${med('result.mp4')}" controls playsinline></video>` : `<div class="ph">${running ? '⏳ ' + t('working') : t('sw.not_yet')}</div>`}
       ${q ? `<div class="qa"><b>QA ${q.poang != null ? q.poang + '/10' : ''}</b> ${esc(q.kommentar || '')}${(q.fel || []).length ? `<ul>${q.fel.map(f => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}</div>` : ''}
-      ${s.steg.video ? `<div class="row" style="margin-top:8px"><button class="primary" data-st="godkand">✓ ${t('sw.approve')}</button><button data-st="avbojd">${t('sw.reject')}</button><button id="sw_redo">↻ ${t('sw.redo')}</button><a href="#lab/video/${s.tagg}/${kod}"><button>${t('sw.to_edit')}</button></a></div>` : ''}</div>
+      ${s.steg.video ? `<div class="row" style="margin-top:8px"><button class="primary" data-st="godkand">✓ ${t('sw.approve')}</button><button data-st="avbojd">${t('sw.reject')}</button><button id="sw_redo">↻ ${t('sw.redo')}</button><button id="sw_still" title="${t('sw.still_help')}">🖼 ${t('sw.still')}</button><a href="#lab/video/${s.tagg}/${kod}"><button>${t('sw.to_edit')}</button></a></div>` : ''}</div>
    </div>
    <div class="card"><h3>${t('sw.plan')} <span class="muted">${s.status === 'ny' ? t('sw.interpreting') : ''}</span></h3>
      <label class="l">${t('cr.s2')}</label><textarea id="sw_wish" rows="2">${esc(s.onskan)}</textarea>
@@ -208,6 +208,12 @@ async function swapView(kod, sid) {
     if (!confirm(t('sw.confirm', { credits: k.credits, usd: k.usd }))) return;
     const r = await api(`/api/swaps/${kod}/${sid}/kor`, { method: 'POST', body: { godkann_kostnad: true } });
     if (r.jobb_id) watchSwapJob(kod, sid, r.jobb_id); else toast(r.status);
+  };
+  if ($('#sw_still')) $('#sw_still').onclick = async () => {
+    if (!confirm(t('sw.still_confirm'))) return;
+    $('#sw_still').disabled = true; toast(t('working'));
+    try { const r = await api(`/api/swaps/${kod}/${sid}/stillbild`, { method: 'POST', body: { zoom: 0.03 } }); toast(t('saved')); if (r.jobb_id) pollJob(r.jobb_id, () => {}, () => { if (location.hash.endsWith(`/swap/${sid}`)) swapView(kod, sid); }); else swapView(kod, sid); }
+    catch (e) { toast(e.message || String(e)); $('#sw_still').disabled = false; }
   };
   $('#sw_redo').onclick && ($('#sw_redo').onclick = () => $('#sw_run').click());
   $$('[data-st]').forEach(x => x.onclick = async () => { await api(`/api/swaps/${kod}/${sid}/status`, { method: 'POST', body: { status: x.dataset.st } }); toast(t('saved')); swapView(kod, sid); });

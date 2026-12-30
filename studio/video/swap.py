@@ -389,7 +389,7 @@ def kor(kod: str, sid: str, log=print) -> dict:
         raw = batch_dir(kod, "video") / "raw"
         raw.mkdir(exist_ok=True)
         shutil.copy2(d / "result.mp4", raw / f"swap_{sid}.mp4")
-        s["status"] = "att_granska"
+        s["status"], s["fel"] = "att_granska", ""
         s["resultat"] = f"raw/swap_{sid}.mp4"
     except Exception as e:  # noqa: BLE001
         s["status"] = "fel"
@@ -401,6 +401,47 @@ def kor(kod: str, sid: str, log=print) -> dict:
     write_laget(kod, "video")
     log(f"KLAR swap {sid}: {s['kostnad']['verklig']:g} credits (uppskattat {s['kostnad']['uppskattad']})")
     return s
+
+
+def stillbild(kod: str, sid: str, zoom: float = 0.03, log=print) -> dict:
+    """Gratis: gör klippet av den färdiga startbilden med en mjuk inzoomning (0 = helt still) i stället för AI-video.
+    För scener där inget rör sig: inget kan tändas, flimra eller byta form. AI-videon sparas som result_ai.mp4."""
+    s, d = load(kod, sid), _dir(kod, sid)
+    if not (d / "startbild.png").exists():
+        raise ValueError("det finns ingen startbild än")
+    zoom = max(0.0, min(0.15, float(zoom)))
+    ci = probe(d / "clip.mp4")
+    w, h, fps = ci["bredd"] // 2 * 2, ci["hojd"] // 2 * 2, ci["fps"] or 30
+    sek = float(s["sekunder"])
+    scen = max(0.5, min(sek, s["kalla"]["slut"] - s["kalla"]["start"]))   # zoomen är klar när scenen tar slut, resten av klippet syns inte
+    tmp = d / "result.tmp.mp4"
+    with Image.open(d / "startbild.png") as im:
+        im = im.convert("RGB")
+        k = min(im.width / w, im.height / h)
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",
+               "-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp)]
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        ruta = b""
+        for n in range(round(sek * fps)):
+            t = min(1.0, n / fps / scen)
+            if not ruta or (zoom and t < 1.0):
+                bw, bh = w * k / (1 + zoom * t), h * k / (1 + zoom * t)
+                x, y = (im.width - bw) / 2, (im.height - bh) / 2
+                ruta = im.resize((w, h), Image.LANCZOS, box=(x, y, x + bw, y + bh)).tobytes()   # delar av pixlar, så att zoomen inte hackar
+            p.stdin.write(ruta)
+        p.stdin.close()
+        if p.wait():
+            raise RuntimeError("kunde inte göra klippet av startbilden")
+    if (d / "result.mp4").exists() and not (s["steg"].get("video") or {}).get("stillbild"):
+        shutil.copy2(d / "result.mp4", d / "result_ai.mp4")
+    tmp.replace(d / "result.mp4")
+    raw = batch_dir(kod, "video") / "raw"
+    raw.mkdir(exist_ok=True)
+    shutil.copy2(d / "result.mp4", raw / f"swap_{sid}.mp4")
+    s["steg"]["video"] = {"fil": str(d / "result.mp4"), "credits": 0.0, "stillbild": True, "zoom": zoom}
+    s.update(status="att_granska", qa=None, fel="", resultat=f"raw/swap_{sid}.mp4")
+    log(f"KLAR startbild som klipp, zoom {zoom:.0%} (0 credits)")
+    return save(s)
 
 
 def set_status(kod: str, sid: str, status: str, av: str = "") -> dict:

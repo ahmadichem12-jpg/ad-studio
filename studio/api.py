@@ -214,7 +214,8 @@ def media(lab: str, kod: str, path: str, user: str = Depends(auth)):
     p = (d / path).resolve()
     if d.resolve() not in p.parents or not p.is_file():
         raise HTTPException(404)
-    return FileResponse(p, media_type=mimetypes.guess_type(p.name)[0] or "application/octet-stream")
+    return FileResponse(p, media_type=mimetypes.guess_type(p.name)[0] or "application/octet-stream",
+                        headers={"Cache-Control": "no-cache"})   # filen kan ha gjorts om: webbläsaren frågar alltid om det finns en nyare
 
 
 @app.get("/media-pub/{kod}/{path:path}")
@@ -637,6 +638,23 @@ def swap_run(kod: str, sid: str, b: RunBody, user: str = Depends(auth)):
     j = jobs.start_module(f"swap {sid}", "studio.video.swap", [kod, sid, "kor"], kod=kod, lab="video", kostnad=f"ca {s['kostnad']['uppskattad']} credits", steg="swap",
                           cwd=Path(__file__).resolve().parent.parent)
     return {"status": "startad", "jobb_id": j["id"]}
+
+
+class StillBody(BaseModel):
+    zoom: float = 0.03
+
+
+@app.post("/api/swaps/{kod}/{sid}/stillbild")
+def swap_stillbild(kod: str, sid: str, b: StillBody, user: str = Depends(auth)):
+    """Gratis: använd startbilden med mjuk zoom i stället för AI-video. Är det en scen i en hel video sätts den ihop igen."""
+    try:
+        if jobs.running_for(kod):
+            raise ValueError("ett jobb körs, vänta tills det är klart")
+        s = SW.stillbild(kod, sid, b.zoom, log=lambda *_: None)
+        j = MU.starta(kod, s["flera"]["id"], "satt") if s.get("flera") else None
+        return {"status": "klar", "jobb_id": j["id"] if j else ""}
+    except Exception as e:
+        err(e)
 
 
 class StatusBody(BaseModel):
