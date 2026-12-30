@@ -15,16 +15,16 @@ USD_PER_CREDIT = 0.005
 # Videomodeller: credits per sekund vid 720p. "med_video" = referensvideo skickas med (billigare hos Kie).
 VIDEO_MODELS = {
     "bytedance/seedance-2-mini": {"namn": "Seedance 2 Mini", "per_s": {"480p": (2.4, 3.8), "720p": (5.0, 8.2)}, "min_s": 4, "max_s": 15,
-                                  "ref_video": True, "first_frame_with_refs": True, "rek": True,
+                                  "ref_video": True, "rek": True,
                                   "beskrivning": "Snabb och billig. Bra för tester och enkla swappar."},
     "bytedance/seedance-2-fast":  {"namn": "Seedance 2 Fast", "per_s": {"480p": (4.0, 6.8), "720p": (10.0, 15.0)}, "min_s": 4, "max_s": 15,
-                                   "ref_video": True, "first_frame_with_refs": True,
+                                   "ref_video": True,
                                    "beskrivning": "Bättre rörelse och ansikten än Mini."},
     "bytedance/seedance-2":       {"namn": "Seedance 2", "per_s": {"480p": (11.5, 18.0), "720p": (15.0, 24.8)}, "min_s": 4, "max_s": 15,
-                                   "ref_video": True, "first_frame_with_refs": True,
+                                   "ref_video": True,
                                    "beskrivning": "Standardkvalitet."},
     "bytedance/seedance-2-5":     {"namn": "Seedance 2.5", "per_s": {"480p": (17.0, 30.0), "720p": (40.0, 63.0)}, "min_s": 4, "max_s": 15,
-                                   "ref_video": True, "first_frame_with_refs": False,
+                                   "ref_video": True,
                                    "beskrivning": "Bäst när produkten hanteras, öppnas eller jämförs i storlek. Dyrast."},
 }
 IMAGE_MODELS = {
@@ -114,10 +114,13 @@ def run_video(prompt: str, out: Path, model: str = "bytedance/seedance-2-mini", 
     inp = {"prompt": prompt, "resolution": resolution, "aspect_ratio": aspect, "duration": seconds, "generate_audio": bool(audio)}
     imgs = [up(p) for p in ref_images][:9]
     vids = [up(p) for p in ref_videos][:3]
-    if first_frame and (m["first_frame_with_refs"] or not (imgs or vids)):
+    if first_frame and not (imgs or vids):
         inp["first_frame_url"] = up(first_frame)
-    elif first_frame:
-        imgs = [up(first_frame), *imgs][:9]  # Seedance 2.5: startbilden skickas som första referensbild i stället
+    elif first_frame:   # Kie: startbild och referenser får aldrig skickas ihop, så startbilden blir referensbild 1
+        imgs = [up(first_frame), *imgs][:9]
+        inp["prompt"] = ("Image 1 is the exact first frame of the output video: start on it and keep its people, product, place, framing and light. "
+                         + ("Video 1 is ONLY the motion and camera reference: copy its movement and timing, never the look of its product or people; whatever differs from image 1 must look like image 1. " if vids else "")
+                         + ("The other images show the same product/person as in image 1 in detail. " if len(imgs) > 1 else "") + "\n\n" + prompt)
     if imgs:
         inp["reference_image_urls"] = imgs
     if vids:

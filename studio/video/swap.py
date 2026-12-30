@@ -21,6 +21,9 @@ from ..workspace import batch_dir, write_laget, tag_of, list_batches
 from .. import providers as P, brands as BR, knowledge as K, gen
 from .probe import probe, frame_at, contact_sheet, run as sh
 
+PLAN_V = 2          # höjs när planen måste skrivas om (2: planen bygger på hur produkten ser ut på fotona)
+MIN_STARTBILD = 7   # lägre poäng än så: ny startbild en gång, sedan stopp innan videon betalas
+
 ASPECTS = {"9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1.0, "4:3": 4 / 3, "3:4": 3 / 4}
 
 
@@ -116,16 +119,16 @@ def new_swap(kod: str, kalla: str, onskan: str, start: float = 0, slut: float | 
     return s
 
 
-def estimate(modell: str, sekunder: int, upplosning: str = "720p", ref_s: float | None = None) -> dict:
-    v = gen.estimate_video(modell, sekunder, upplosning, with_video=True, ref_seconds=ref_s)
+def estimate(modell: str, sekunder: int, upplosning: str = "720p", ref_s: float | None = None, stilla: bool = False) -> dict:
+    v = gen.estimate_video(modell, sekunder, upplosning, with_video=not stilla, ref_seconds=ref_s)
     i = gen.estimate_image("nano-banana-3", "2K")
-    tot = v["credits"] + i["credits"] + 1.0  # + Gemini tolka och QA
+    tot = v["credits"] + 2 * i["credits"] + 1.0  # startbilden kan behöva göras om en gång; + Gemini tolka och QA
     return {"video": v, "startbild": i, "gemini": 1.0, "credits": round(tot, 1), "usd": round(tot * gen.USD_PER_CREDIT, 2)}
 
 
 def estimate_for(s: dict) -> dict:
     """Priset för just den här swappen (referensklippets längd räknas med)."""
-    return estimate(s["modell"], int(s["sekunder"]), s["upplosning"], s["kalla"].get("langd"))
+    return estimate(s["modell"], int(s["sekunder"]), s["upplosning"], s["kalla"].get("langd"), bool((s.get("plan") or {}).get("stilla")))
 
 
 # ---------------------------------------------------------------- hjälp
@@ -157,6 +160,30 @@ def _product_images(tagg: str, ids: list[str]) -> tuple[list[Path], str]:
     return imgs[:4], "\n".join(texts)
 
 
+UTSEENDE = """These are photos of ONE product: {namn}. They may be ads: ignore headlines, badges, people, phones, tables and backgrounds.
+Describe only the physical product for an image model that must draw it exactly. Answer with JSON in English:
+{{"look": "80-130 words: overall shape and proportions, body colour and material, then every visible part with its position seen from the front (left / centre / right / top / sides): grille, buttons, knobs, display type, lamps, antenna, crank, solar panel, strap, and accent colours",
+ "not": "what similar products often have but this one does NOT have (for example round knobs, analogue dial)"}}"""
+
+
+def _utseende(tagg: str, ids: list[str], log) -> str:
+    """Hur produkten ser ut enligt fotona (syn-modellen tittar en gång per uppsättning bilder, sedan sparat)."""
+    imgs, _ = _product_images(tagg, ids)
+    if not imgs:
+        return ""
+    cards = [c for c in BR.read_cards(tagg, "catalog") if c["id"] in ids] or BR.read_cards(tagg, "catalog")
+    cache = BR.image_dir(tagg, "catalog") / "utseende.json"
+    alla = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+    nyckel = "|".join(f"{p.name}:{p.stat().st_size}" for p in imgs)
+    if nyckel not in alla:
+        prov = P.get("vision")
+        j = _json_from(prov.text(UTSEENDE.format(namn=", ".join(c["namn"] for c in cards[:2])), images=[str(p) for p in imgs]))
+        alla[nyckel] = f"{j['look']} It does NOT have: {j.get('not', '-')}"
+        cache.write_text(json.dumps(alla, indent=1, ensure_ascii=False), encoding="utf-8")
+        log(f"  {prov.name} {prov.model} tittade på produktfotona")
+    return alla[nyckel]
+
+
 def _watch_json(video: Path, prompt: str, log) -> dict:
     system = "Du är en noggrann videoanalytiker. Hitta aldrig på. Svara ENBART med JSON."
     try:
@@ -182,6 +209,7 @@ Svara med JSON med exakt dessa fält (på engelska, konkret, inga gissningar om 
 
 PLAN_SYS = """Du planerar en format-swap för en videoannons: ett riktigt klipp där person, miljö och/eller produkt byts ut men rörelsen, kameran och handlingen står kvar.
 Regler: produkten får ALDRIG designas om, den kommer från de riktiga produktfotona och beskrivs exakt (form, färg, detaljer, ingen påhittad logga/text).
+När produkten byts är det ett ANNAT föremål, inte en omfärgning: allt på den gamla produkten (form, rattar, skala, galler, färg) ska bort.
 Personer ska se vardagliga ut (telefonfilmat, ingen modell, synliga porer, naturligt ljus), aldrig som reklam. Ingen text i bild genereras. Svara ENBART med JSON."""
 
 PLAN = """ANALYS AV ORIGINALKLIPPET (från videomodellen):
@@ -193,6 +221,7 @@ VALDA REFERENSER:
 - Karaktär: {karaktar}
 - Rum/miljö: {rum}
 - Produkt (från riktiga foton): {produkt}
+- Så ser produkten ut på fotona (facit, hitta inte på annat): {utseende}
 
 PRODUKTPROFIL (utdrag): {profil}
 
@@ -201,7 +230,8 @@ AI-REGLER (utdrag): {ai}
 Skriv JSON:
 {{"person": {{"byts": true/false, "till": "vem (svenska, en rad)"}}, "miljo": {{"byts": true/false, "till": "vart (svenska, en rad)"}},
  "produkt": {{"byts": true/false, "till": "vad (svenska, en rad)"}}, "star_kvar": "rörelsen, kameran, handlingen … (svenska, en rad)",
- "prompt_startbild": "ENGELSKA. Instruktion till bildmodellen som får första bildrutan som bild 1 och referensbilderna därefter: vad som ska bytas och vad som ska vara exakt lika (utsnitt, pose, ljus, kamera). Beskriv personen/miljön/produkten exakt. Avsluta med: Phone camera realism, natural skin texture, no text, no logos, keep the exact framing and composition of image 1.",
+ "stilla": true om i princip inget rör sig i klippet (ingen hand, ingen person, inget föremål; bara stillastående eller svag zoom), annars false,
+ "prompt_startbild": "ENGELSKA. Byts produkten: beskriv den nya produktens delar och var de sitter enligt facit, räkna upp vilka av den gamla produktens delar som ska vara helt borta, och låt bara plats, antal, storlek och vinkel följa den gamla. Instruktion till bildmodellen som får första bildrutan som bild 1 och referensbilderna därefter: vad som ska bytas och vad som ska vara exakt lika (utsnitt, pose, ljus, kamera). Beskriv personen/miljön/produkten exakt. Avsluta med: Phone camera realism, natural skin texture, no text, no logos, keep the exact framing and composition of image 1.",
  "prompt_video": "ENGELSKA. Instruktion till videomodellen som får startbilden som första bildruta och originalklippet som rörelsereferens: beskriv rörelsen och handlingen sekund för sekund som i originalet, kameran, och att personen/produkten ska behålla exakt samma utseende som i startbilden i varje bildruta (händer med fem fingrar, produkten byter aldrig form, ingen text, ingen logga)."}}"""
 
 
@@ -214,6 +244,7 @@ def tolka(kod: str, sid: str, log=print) -> dict:
     kar = _card(tagg, "characters", s["val"].get("karaktar", ""))
     rum = _card(tagg, "rooms", s["val"].get("rum", ""))
     _, ptext = _product_images(tagg, s["val"].get("produkter", []))
+    s["utseende"] = _utseende(tagg, s["val"].get("produkter", []), log)
     profil = K.read_product(tagg)
     profil = profil if not profil.startswith("(") else "(ingen produktprofil än)"
     ai = K.rules("ai")
@@ -221,9 +252,11 @@ def tolka(kod: str, sid: str, log=print) -> dict:
                          karaktar=(f"{kar['namn']}: {kar['beskrivning']} " + " ".join(f"{k}: {v}." for k, v in kar.get('falt', {}).items())) if kar else "ingen vald (behåll personen eller skapa en vardaglig person som passar brandet)",
                          rum=(f"{rum['namn']}: {rum['beskrivning']}") if rum else "inget valt (behåll miljön)",
                          produkt=ptext or "inga produktkort än: beskriv produkten enligt produktprofilen, aldrig påhittad logga",
+                         utseende=s["utseende"] or "(inga foton)",
                          profil=profil[:3000], ai=ai[:2500] if not ai.startswith("(") else "")
     txt = P.get("text").text(prompt, system=PLAN_SYS, max_tokens=3000)
-    s["plan"] = _json_from(txt)
+    s["plan"], s["plan_v"] = _json_from(txt), PLAN_V
+    s["kostnad"]["uppskattad"] = estimate_for(s)["credits"]
     s["status"] = "tolkad"
     s["steg"]["tolka"] = {"klar": datetime.now().isoformat(timespec="seconds")}
     save(s)
@@ -238,10 +271,34 @@ PLAN: person {person}; miljö {miljo}; produkt {produkt}; står kvar: {star_kvar
 Kolla särskilt: händer och fingrar, produktens form/färg/detaljer mellan bildrutor, påhittad text eller logga, ansikte som byter utseende, fysik (saker som flyter), onaturlig rörelse."""
 
 
+KOLLA_START = """Image 1 is an AI-edited video frame. The other images are photos of the REAL product that must be in it (ignore their ad texts and backgrounds).
+Real product: {utseende}
+Planned change: person {person}; place {miljo}; product {produkt}.
+Compare the product in image 1 with the photos part by part: shape, controls, display, grille, lamps, colours. A recoloured version of another product is a FAIL (1-4). Small, far-away units may be less detailed.
+Answer with JSON: {{"poang": 1-10, "fel": ["short, concrete, in English: what is wrong and what it should be"], "kommentar": "en rad på svenska"}}"""
+
+
+def _kolla_startbild(s: dict, d: Path, pimgs: list[Path], log) -> dict:
+    pl = s["plan"]
+    if not pimgs or not pl.get("produkt", {}).get("byts"):
+        return {"poang": 10, "fel": [], "kommentar": ""}
+    till = lambda k: pl.get(k, {}).get("till", "-")  # noqa: E731
+    try:
+        # en mindre kopia räcker och håller sig under modellernas gräns för bildstorlek
+        gen_liten = frame_at(d / "startbild.png", 0, d / "startbild_liten.jpg", width=1080)
+        q = _json_from(P.get("vision").text(KOLLA_START.format(utseende=s.get("utseende") or "-", person=till("person"), miljo=till("miljo"), produkt=till("produkt")),
+                                            images=[str(gen_liten), *map(str, pimgs)]))
+        q["poang"] = float(q["poang"])
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Kunde inte kontrollera startbilden, så videon kördes inte: {str(e)[:200]}") from e
+    log(f"  startbilden: {q['poang']:g}/10 {q.get('kommentar', '')}")
+    return q
+
+
 def kor(kod: str, sid: str, log=print) -> dict:
     s = load(kod, sid)
     d = _dir(kod, sid)
-    if not s.get("plan"):
+    if not s.get("plan") or s.get("plan_v") != PLAN_V:
         s = tolka(kod, sid, log)
     tagg = s["tagg"]
     kar = _card(tagg, "characters", s["val"].get("karaktar", ""))
@@ -262,17 +319,37 @@ def kor(kod: str, sid: str, log=print) -> dict:
             notes.append(f"Image {2 + len(kimgs)} shows the room/environment to use.")
         if pimgs:
             a = 2 + len(kimgs) + len(rimgs)
-            notes.append(f"Images {a}-{a + len(pimgs) - 1} are the REAL product photos: reproduce the product exactly (shape, colour, details), never redesign it, no invented logo or text.")
+            notes.append(f"Images {a}-{a + len(pimgs) - 1} are the REAL product photos: reproduce the product exactly (shape, colour, details), never redesign it, no invented logo or text. "
+                         "The old product in image 1 is a DIFFERENT object: remove it completely and put this one in its place. Do not recolour it, keep none of its knobs, dials, grille or shape. "
+                         "Ignore headlines, badges and backgrounds in the product photos."
+                         + (f" The product: {s['utseende']}" if s.get("utseende") else ""))
         prompt = s["plan"]["prompt_startbild"] + "\n\nImage 1 is the original first frame: keep its exact framing, pose, camera angle and lighting. " + " ".join(notes)
-        r1 = gen.run_image(prompt, refs, d / "startbild.png", aspect=s["aspect"], resolution="2K", log=log, kod=kod, vad=f"swap {sid} startbild")
-        s["steg"]["startbild"] = r1
-        s["kostnad"]["verklig"] += r1["credits"]
-        save(s)
+        gammal = s["steg"].get("startbild") or {}
+        if gammal.get("prompt") == prompt and gammal.get("ok") and not s["steg"].get("video") and (d / "startbild.png").exists():
+            log("  startbilden är redan gjord och godkänd, den görs inte om")
+        else:
+            rattning = ""
+            for forsok in (1, 2):
+                r1 = gen.run_image(prompt + rattning, refs, d / "startbild.png", aspect=s["aspect"], resolution="2K", log=log, kod=kod, vad=f"swap {sid} startbild")
+                s["kostnad"]["verklig"] += r1["credits"]
+                s["steg"]["startbild"] = {**r1, "prompt": prompt, "ok": False}
+                save(s)
+                q1 = _kolla_startbild(s, d, pimgs, log)
+                s["steg"]["startbild"].update(ok=q1["poang"] >= MIN_STARTBILD, kontroll=q1)
+                save(s)
+                if q1["poang"] >= MIN_STARTBILD:
+                    break
+                if forsok == 2:
+                    raise RuntimeError(f"Startbilden blev inte rätt ({q1['poang']:g}/10): {q1.get('kommentar', '')} Videon kördes inte, så den kostade inget.")
+                rattning = "\n\nA previous attempt was wrong. Fix this: " + "; ".join(map(str, q1.get("fel", [])))
+                log("  gör om startbilden en gång")
         # 4. video
         log(f"== video {kod}/{sid}")
-        vrefs = [*pimgs[:2], *kimgs[:1]]
+        # står scenen still behövs ingen rörelsereferens: då blir startbilden exakt första rutan, och den gamla produkten syns aldrig för modellen
+        stilla = bool(s["plan"].get("stilla"))
+        vrefs = [] if stilla else [*pimgs[:2], *kimgs[:1]]
         r2 = gen.run_video(s["plan"]["prompt_video"], d / "result.mp4", model=s["modell"], seconds=s["sekunder"], resolution=s["upplosning"], aspect=s["aspect"],
-                           first_frame=d / "startbild.png", ref_images=vrefs, ref_videos=[d / "clip.mp4"], audio=False, log=log, kod=kod, vad=f"swap {sid} video")
+                           first_frame=d / "startbild.png", ref_images=vrefs, ref_videos=[] if stilla else [d / "clip.mp4"], audio=False, log=log, kod=kod, vad=f"swap {sid} video")
         s["steg"]["video"] = r2
         s["kostnad"]["verklig"] += r2["credits"]
         save(s)

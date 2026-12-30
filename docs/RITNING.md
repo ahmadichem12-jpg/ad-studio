@@ -63,7 +63,7 @@ Flödet på servern (`studio/video/swap.py`, filer i `edits/<KOD>/swaps/<id>/`):
 1. `klipp` ffmpeg: 4–15 s, max 720p, första bildrutan `frame.jpg` (gratis)
 2. `tolka` Gemini ser klippet (JSON: shot, kamera, handling, person, miljö, produkt, tal, text) → textmodellen skriver planen Person/Miljö/Produkt/Står kvar + `prompt_startbild` + `prompt_video` (engelska). Planen går att ändra i swap-vyn innan körning.
 3. `startbild` Nano Banana 3 (2K, 6 credits): frame + karaktärens, rummets och produktens referensbilder.
-4. `video` Seedance: `first_frame_url` = startbilden, `reference_video_urls` = originalklippet (rörelsen), `reference_image_urls` = produktfoton + ansikte. Seedance 2.5 kan inte kombinera startbild med referenser: då skickas startbilden som första referensbild.
+4. `video` Seedance: startbilden = referensbild 1, `reference_video_urls` = originalklippet (rörelsen), `reference_image_urls` = produktfoton + ansikte.
 5. `qa` Gemini: poäng 1–10, fel (händer, produkt, logga, text). Resultatet kopieras till `raw/swap_<id>.mp4` och hamnar i **Review**.
 Kostnad: uppskattning från Kies prislista (1 credit = 0,005 USD), verklig kostnad per körning skrivs till `kostnader.jsonl` och rättar nästa uppskattning. Kör kräver ja (knappen Kör / `godkann_kostnad=True`).
 
@@ -83,3 +83,4 @@ Kvar att bygga: Mine (TikTok-mining, importera kreatörskonto), Edit-tidslinjen 
 **Create → Hela videon, flera scener**: scenerna hittas automatiskt (`studio/video/multi.py`), personen klickar på dem som ska bytas, varje scen blir en vanlig swap och läggs tillbaka på exakt sina bildrutor. Originalljudet kopieras orört. Högst 15 s per scen (längre delas i vyn), kortare än 4 s görs som 4 s och klipps. Klara scener körs aldrig om av sig själva. Godkänd video blir export `<KOD>_Swap_v<N>.mp4` (Library, Publish).
 MCP: `flera_ny`, `flera_valj`, `flera_kor`, `flera_lage`. Test utan credits: `python -m unittest tests.test_multi`.
 Prisrättning: Kie räknar referensvideons sekunder + resultatets, så 4 s med Seedance 2 Mini är cirka 40 credits för videon (inte 20).
+Rättat efter första riktiga körningen: Kie tillåter inte `first_frame_url` ihop med `reference_*` (422), så startbilden skickas som referensbild 1. Scener där inget rör sig (`plan.stilla`) körs med enbart startbild. Planen bygger nu på en beskrivning av produktfotona (`utseende`), och startbilden jämförs med fotona innan videon betalas (under 7/10: ett nytt försök, sedan stopp).

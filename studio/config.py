@@ -28,7 +28,7 @@ DEFAULT_SETTINGS = {
     "modeller": {
         "text":        {"provider": "anthropic",  "model": "claude-sonnet-5-5"},
         "vision":      {"provider": "anthropic",  "model": "claude-sonnet-5-5"},
-        "video_watch": {"provider": "gemini",     "model": "gemini-2.5-pro"},
+        "video_watch": {"provider": "gemini",     "model": "gemini-3.8-flash"},
         "oversatt":    {"provider": "anthropic",  "model": "claude-sonnet-5-5"},
         "tts":         {"provider": "elevenlabs", "model": "eleven_multilingual_v2"},
         "stt":         {"provider": "auto",       "model": ""},

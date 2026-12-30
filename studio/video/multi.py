@@ -251,6 +251,7 @@ def load(kod: str, mid: str) -> dict:
             continue
         sc["klar"] = (SW._dir(kod, sc["swap"]) / "result.mp4").exists()
         sc["swapinfo"] = {k: s.get(k) for k in ("status", "plan", "qa", "onskan", "fel", "kostnad", "modell")}
+        sc["swapinfo"]["plan_ok"] = bool(s.get("plan")) and s.get("plan_v") == SW.PLAN_V
         verklig += s["kostnad"]["verklig"]
         if not sc["klar"]:
             kvar += s["kostnad"]["uppskattad"]
@@ -294,7 +295,7 @@ def _status(kod: str, mid: str, status: str, fel: str = "") -> None:
 def tolka(kod: str, mid: str, log=print) -> None:
     fel = []
     for sc in _valda(kod, mid):
-        if sc["klar"] or sc["swapinfo"]["plan"]:
+        if sc["klar"] or sc["swapinfo"]["plan_ok"]:
             continue
         try:
             SW.tolka(kod, sc["swap"], log)

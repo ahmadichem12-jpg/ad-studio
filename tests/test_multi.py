@@ -75,7 +75,7 @@ class Flera(unittest.TestCase):
         self.assertAlmostEqual(probe(ref)["langd"], 4, delta=0.1)
         self.assertTrue(all(c[2] > 150 and c[0] < 60 for c in farg_per_ruta(ref)))
         self.assertEqual(SW.load(kod, b["swap"])["sekunder"], 5)
-        self.assertAlmostEqual(m["kostnad"]["kvar"], (5 * 8 + 7) + (5 * 10 + 7), delta=1)
+        self.assertAlmostEqual(m["kostnad"]["kvar"], (5 * 8 + 13) + (5 * 10 + 13), delta=1)
 
         MU.kor(kod, m["id"], log=lambda *_: None)
         ut = MU._dir(kod, m["id"]) / "result.mp4"

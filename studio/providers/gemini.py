@@ -7,6 +7,7 @@ from . import register
 from .base import Provider, ProviderError, b64file
 
 BASE = "https://generativelanguage.googleapis.com"
+NEDLAGDA = {"gemini-2.5-pro": "gemini-3.8-flash"}   # gamla namn i sparade inställningar -> Googles ersättare
 
 
 @register("gemini")
@@ -15,9 +16,10 @@ class Gemini(Provider):
     functions = {"text", "vision", "video_watch", "oversatt", "domare", "bild"}
 
     def default_model(self):
-        return "gemini-2.5-pro"
+        return "gemini-3.8-flash"
 
     def _gen(self, model, parts, system="", json_mode=False, image_out=False):
+        model = NEDLAGDA.get(model, model)
         body = {"contents": [{"role": "user", "parts": parts}]}
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
