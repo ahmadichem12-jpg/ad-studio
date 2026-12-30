@@ -78,3 +78,8 @@ Kostnad: uppskattning från Kies prislista (1 credit = 0,005 USD), verklig kostn
 MCP-verktyg (för Claude i chatten): `swap_ny`, `swap_tolka`, `swap_lage`, `swap_andra`, `swap_kor(godkann_kostnad)`, `modeller`, `kort`, `generera_karaktar`, `rostforslag`, `importera_produkt`, `granskning`.
 
 Kvar att bygga: Mine (TikTok-mining, importera kreatörskonto), Edit-tidslinjen i webben, Headquarters-korten (Meta Ads, Shopify), Swap static med Nano Banana, läppsynk i Translations.
+
+## Byggt 2026-12-30: Flera delar (hel video, flera scener)
+**Create → Hela videon, flera scener**: scenerna hittas automatiskt (`studio/video/multi.py`), personen klickar på dem som ska bytas, varje scen blir en vanlig swap och läggs tillbaka på exakt sina bildrutor. Originalljudet kopieras orört. Högst 15 s per scen (längre delas i vyn), kortare än 4 s görs som 4 s och klipps. Klara scener körs aldrig om av sig själva. Godkänd video blir export `<KOD>_Swap_v<N>.mp4` (Library, Publish).
+MCP: `flera_ny`, `flera_valj`, `flera_kor`, `flera_lage`. Test utan credits: `python -m unittest tests.test_multi`.
+Prisrättning: Kie räknar referensvideons sekunder + resultatets, så 4 s med Seedance 2 Mini är cirka 40 credits för videon (inte 20).

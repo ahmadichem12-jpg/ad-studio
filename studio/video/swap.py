@@ -63,7 +63,7 @@ def list_swaps(tagg: str = "", kod: str = "") -> list[dict]:
                 s = json.loads(sj.read_text())
             except json.JSONDecodeError:
                 continue
-            out.append({k: s.get(k) for k in ("id", "kod", "tagg", "status", "skapad", "andrad", "onskan", "modell", "sekunder", "kostnad", "namn", "qa")}
+            out.append({k: s.get(k) for k in ("id", "kod", "tagg", "status", "skapad", "andrad", "onskan", "modell", "sekunder", "kostnad", "namn", "qa", "flera")}
                        | {"har_resultat": (sj.parent / "result.mp4").exists(), "har_startbild": (sj.parent / "startbild.png").exists(),
                           "lank": b["lank"] + f"/swap/{s['id']}"})
     out.sort(key=lambda x: x.get("andrad") or "", reverse=True)
@@ -71,25 +71,29 @@ def list_swaps(tagg: str = "", kod: str = "") -> list[dict]:
 
 
 # ---------------------------------------------------------------- 1. klipp
+def hamta_kalla(kalla: str, src: Path) -> str:
+    """Hämta källan (länk, Library-klipp eller lokal fil) till src. Returnerar typen."""
+    if kalla.startswith("http"):
+        from .watch import fetch
+        p = fetch(kalla, src.parent / "_dl")
+        shutil.move(str(p), src)
+        shutil.rmtree(src.parent / "_dl", ignore_errors=True)
+        return "lank"
+    if kalla.startswith("library:"):
+        k2, _, rel = kalla[8:].partition("/")
+        shutil.copy2(batch_dir(k2, "video") / rel, src)
+        return "library"
+    shutil.copy2(kalla, src)
+    return "fil"
+
+
 def new_swap(kod: str, kalla: str, onskan: str, start: float = 0, slut: float | None = None, val: dict | None = None,
              modell: str = "bytedance/seedance-2-mini", sekunder: int = 4, upplosning: str = "720p", namn: str = "") -> dict:
     """kalla = lokal sökväg (uppladdad fil), http-länk (TikTok/Instagram/YouTube/direkt) eller 'library:<KOD>/Exports/<fil>'."""
     sid = uuid.uuid4().hex[:8]
     d = _dir(kod, sid, True)
     src = d / "source.mp4"
-    if kalla.startswith("http"):
-        from .watch import fetch
-        p = fetch(kalla, d / "_dl")
-        shutil.move(str(p), src)
-        shutil.rmtree(d / "_dl", ignore_errors=True)
-        typ = "lank"
-    elif kalla.startswith("library:"):
-        k2, _, rel = kalla[8:].partition("/")
-        shutil.copy2(batch_dir(k2, "video") / rel, src)
-        typ = "library"
-    else:
-        shutil.copy2(kalla, src)
-        typ = "fil"
+    typ = hamta_kalla(kalla, src)
     info = probe(src)
     m = gen.VIDEO_MODELS.get(modell, gen.VIDEO_MODELS["bytedance/seedance-2-mini"])
     sekunder = int(max(m["min_s"], min(m["max_s"], sekunder)))
@@ -106,17 +110,22 @@ def new_swap(kod: str, kalla: str, onskan: str, start: float = 0, slut: float | 
     s = {"id": sid, "kod": kod, "tagg": tag_of(kod), "namn": namn or onskan[:60], "skapad": datetime.now().isoformat(timespec="seconds"), "status": "ny",
          "kalla": {"typ": typ, "lank": kalla if typ != "fil" else Path(kalla).name, "start": start, "slut": round(start + langd, 2), "bredd": ci["bredd"], "hojd": ci["hojd"], "langd": round(ci["langd"], 2)},
          "onskan": onskan, "val": {"karaktar": "", "rum": "", "produkter": [], **(val or {})}, "modell": modell, "upplosning": upplosning, "sekunder": sekunder,
-         "aspect": aspect, "plan": {}, "analys": {}, "steg": {}, "qa": None, "kostnad": {"uppskattad": estimate(modell, sekunder, upplosning)["credits"], "verklig": 0.0}}
+         "aspect": aspect, "plan": {}, "analys": {}, "steg": {}, "qa": None, "kostnad": {"uppskattad": estimate(modell, sekunder, upplosning, ci["langd"])["credits"], "verklig": 0.0}}
     save(s)
     write_laget(kod, "video")
     return s
 
 
-def estimate(modell: str, sekunder: int, upplosning: str = "720p") -> dict:
-    v = gen.estimate_video(modell, sekunder, upplosning, with_video=True)
+def estimate(modell: str, sekunder: int, upplosning: str = "720p", ref_s: float | None = None) -> dict:
+    v = gen.estimate_video(modell, sekunder, upplosning, with_video=True, ref_seconds=ref_s)
     i = gen.estimate_image("nano-banana-3", "2K")
     tot = v["credits"] + i["credits"] + 1.0  # + Gemini tolka och QA
     return {"video": v, "startbild": i, "gemini": 1.0, "credits": round(tot, 1), "usd": round(tot * gen.USD_PER_CREDIT, 2)}
+
+
+def estimate_for(s: dict) -> dict:
+    """Priset för just den här swappen (referensklippets längd räknas med)."""
+    return estimate(s["modell"], int(s["sekunder"]), s["upplosning"], s["kalla"].get("langd"))
 
 
 # ---------------------------------------------------------------- hjälp
@@ -310,9 +319,11 @@ def update(kod: str, sid: str, **fields) -> dict:
     for k in ("onskan", "val", "modell", "sekunder", "upplosning", "namn"):
         if k in fields and fields[k] is not None:
             s[k] = fields[k]
+    if s.get("flera"):  # en del i en hel video: längden styrs av scenen
+        s["sekunder"] = s["flera"]["sekunder"]
     if "plan" in fields and isinstance(fields["plan"], dict):
         s["plan"] = {**s.get("plan", {}), **fields["plan"]}
-    s["kostnad"]["uppskattad"] = estimate(s["modell"], int(s["sekunder"]), s["upplosning"])["credits"]
+    s["kostnad"]["uppskattad"] = estimate_for(s)["credits"]
     return save(s)
 
 

@@ -13,7 +13,7 @@ INSTRUKTIONER = """Det här är din egen annonsverkstad (Video Lab och Static La
 BÖRJA med starta(tagg) före allt annonsarbete: husregler, kunskapskarta, produktprofil och research.
 Tänkandet gör du själv. Produktionen gör studion: produktion(kod, steg). Ska en video klippas: klipp_batch(kod) först.
 En batch heter t.ex. P007-batch1; batch_lage ger hela läget. Ändringar görs via anteckningar (lagg_anteckning) och gor_anteckningarna.
-Create/Swap video: swap_ny -> swap_tolka -> (läs planen) -> swap_kor(godkann_kostnad=True). Karaktärer, rum och katalog: kort, generera_karaktar, rostforslag, importera_produkt.
+Create/Swap video: swap_ny -> swap_tolka -> (läs planen) -> swap_kor(godkann_kostnad=True). Hel video med flera scener: flera_ny -> flera_valj -> flera_kor(steg="tolka") -> (läs planerna) -> flera_kor(steg="kor", godkann_kostnad=True). Karaktärer, rum och katalog: kort, generera_karaktar, rostforslag, importera_produkt.
 Inget som kostar credits utan att personen sagt ja. Länka alltid till resultatet (fältet "lank")."""
 
 server = MCPServer(load_settings()["studio_namn"], instructions=INSTRUKTIONER)
@@ -173,7 +173,7 @@ def swap_kor(kod: str, swap_id: str, godkann_kostnad: bool = False) -> str:
     from .video import swap as SW
     s = SW.load(kod, swap_id)
     if not godkann_kostnad:
-        return J({"status": "kräver godkännande", "kostnad": SW.estimate(s["modell"], int(s["sekunder"]), s["upplosning"]), "hur": "fråga personen; kör igen med godkann_kostnad=True"})
+        return J({"status": "kräver godkännande", "kostnad": SW.estimate_for(s), "hur": "fråga personen; kör igen med godkann_kostnad=True"})
     if jobs.running_for(kod):
         return J({"status": "upptagen", "jobb": jobs.running_for(kod)})
     j = jobs.start_module(f"swap {swap_id}", "studio.video.swap", [kod, swap_id, "kor"], kod=kod, lab="video", kostnad=f"ca {s['kostnad']['uppskattad']} credits", steg="swap")
@@ -192,6 +192,47 @@ def swap_andra(kod: str, swap_id: str, onskan: str = "", val: dict | None = None
     if status:
         return J(SW.set_status(kod, swap_id, status, av="Claude"))
     return J(SW.update(kod, swap_id, onskan=onskan or None, val=val, modell=modell or None, sekunder=sekunder or None, plan=plan))
+
+
+@server.tool(description="Flera delar, steg 1: byt flera scener i en HEL video, resten och originalljudet står kvar. kalla = länk, sökväg eller 'library:<KOD>/Exports/<fil>'. Hittar scenerna och returnerar dem med nr, start, slut och pris. Gratis.")
+def flera_ny(tagg: str, kalla: str, onskan: str = "", kod: str = "", val: dict | None = None, modell: str = "bytedance/seedance-2-mini") -> str:
+    from .video import multi as MU
+    kod = kod or W.create_batch(W.next_batch_kod(tagg), "video", f"# Create / Swap\n\n{onskan}\n")["kod"]
+    return J(MU.new(kod, kalla, onskan, val, modell))
+
+
+@server.tool(description="Flera delar, steg 2: välj scener (nr från flera_ny, 1 = första). onskan och val gäller alla valda, onskan_per_scen = {nr: text}. Scener över 15 s måste delas först: dela_vid = sekund. ihop_nr slår ihop en scen med nästa. Gratis.")
+def flera_valj(kod: str, flera_id: str, scener: list[int] | None = None, onskan: str = "", val: dict | None = None, modell: str = "",
+               onskan_per_scen: dict | None = None, dela_vid: float = 0, ihop_nr: int = 0) -> str:
+    from .video import multi as MU
+    if jobs.running_for(kod):
+        return J({"status": "upptagen", "jobb": jobs.running_for(kod)})
+    if dela_vid:
+        return J(MU.dela(kod, flera_id, dela_vid))
+    if ihop_nr:
+        return J(MU.sla_ihop(kod, flera_id, ihop_nr - 1))
+    return J(MU.valj(kod, flera_id, [int(n) - 1 for n in scener or []], onskan or None, val, modell or None, {int(k) - 1: v for k, v in (onskan_per_scen or {}).items()}))
+
+
+@server.tool(description="Flera delar, steg 3-4. steg='tolka' skriver planen per scen (under 1 credit per scen). steg='kor' gör scenerna och sätter ihop videon: KOSTAR credits och kräver godkann_kostnad=True efter att personen sagt ja. steg='satt' sätter ihop igen (gratis), t.ex. när en scen gjorts om med swap_kor.")
+def flera_kor(kod: str, flera_id: str, steg: str = "tolka", godkann_kostnad: bool = False) -> str:
+    from .video import multi as MU
+    if steg not in ("tolka", "kor", "satt"):
+        raise ValueError("steg = tolka, kor eller satt")
+    m = MU.load(kod, flera_id)
+    if steg == "kor" and not godkann_kostnad:
+        return J({"status": "kräver godkännande", "kostnad": m["kostnad"], "hur": "fråga personen; kör igen med godkann_kostnad=True"})
+    if jobs.running_for(kod):
+        return J({"status": "upptagen", "jobb": jobs.running_for(kod)})
+    return J({"status": "startad", "jobb_id": MU.starta(kod, flera_id, steg)["id"]})
+
+
+@server.tool(description="Läget för en hel video (scener, planer, pris kvar, status) eller, utan flera_id, alla för taggen/batchen. status='godkand' eller 'avbojd' efter granskning.")
+def flera_lage(kod: str = "", flera_id: str = "", tagg: str = "", status: str = "") -> str:
+    from .video import multi as MU
+    if not flera_id:
+        return J(MU.lista(tagg, kod))
+    return J(MU.set_status(kod, flera_id, status, "Claude") if status else MU.load(kod, flera_id))
 
 
 @server.tool(description="Modellkatalog för AI-generering med priser i Kie-credits (1 credit = 0,005 USD): videomodeller (Seedance) och bildmodell (Nano Banana 3).")
@@ -237,7 +278,9 @@ def importera_produkt(tagg: str, url: str) -> str:
 def granskning(tagg: str = "") -> str:
     from .video import swap as SW
     from . import brands as BR
-    items = [{"typ": "swap", **s} for s in SW.list_swaps(tagg) if s["status"] in ("att_granska", "godkand", "avbojd")]
+    items = [{"typ": "swap", **s} for s in SW.list_swaps(tagg) if s["status"] in ("att_granska", "godkand", "avbojd") and not s.get("flera")]
+    from .video import multi as MU
+    items += [{"typ": "flera", **m} for m in MU.lista(tagg) if m["har_resultat"] and m["status"] in ("att_granska", "godkand", "avbojd")]
     for b in BR.list_brands():
         if tagg and b["tagg"] != tagg:
             continue

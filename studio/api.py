@@ -527,7 +527,7 @@ def swaps(tagg: str = "", user: str = Depends(auth)):
 
 
 # ---------- Create / Swap video (Kie: Nano Banana + Seedance), Review ----------
-from .video import swap as SW
+from .video import swap as SW, multi as MU
 from . import brandgen as BG, gen as GEN
 
 
@@ -546,27 +546,35 @@ def swaps_list(tagg: str = "", kod: str = "", user: str = Depends(auth)):
     return SW.list_swaps(tagg, kod)
 
 
+async def _klipp_in(tagg: str, kod: str, lank: str, onskan: str, namn: str, file: UploadFile | None) -> tuple[str, str]:
+    """Källan till en swap: (batchkod, sökväg eller länk). Skapar batch om kod saknas, sparar uppladdad fil i reference/."""
+    if not (lank or file):
+        raise ValueError("ladda upp en fil eller ge en länk")
+    if lank and not lank.startswith(("http://", "https://", "library:")):
+        raise ValueError("länken måste börja med http eller library:")
+    if not kod:
+        if not tagg:
+            raise ValueError("tagg eller kod krävs")
+        kod = W.create_batch(W.next_batch_kod(tagg), "video", f"# Create / Swap\n\n{onskan}\n")["kod"]
+        (W.batch_dir(kod, "video") / "namn.txt").write_text(("Swap: " + (namn or onskan or lank))[:80])
+    if file is None:
+        return kod, lank
+    d = W.batch_dir(kod, "video") / "reference"
+    d.mkdir(exist_ok=True)
+    src = d / Path(file.filename).name.replace(" ", "_")
+    with open(src, "wb") as fh:
+        while chunk := await file.read(1 << 20):
+            fh.write(chunk)
+    return kod, str(src)
+
+
 @app.post("/api/swaps/new")
 async def swaps_new(tagg: str = Form(""), kod: str = Form(""), lank: str = Form(""), onskan: str = Form(""), start: float = Form(0), slut: float = Form(0),
                     val: str = Form("{}"), modell: str = Form("bytedance/seedance-2-mini"), sekunder: int = Form(4), upplosning: str = Form("720p"),
                     namn: str = Form(""), file: UploadFile | None = File(None), user: str = Depends(auth)):
     """Steg 1: klippet. Antingen file (uppladdad), lank (TikTok/Instagram/YouTube/direkt) eller lank='library:<KOD>/Exports/<fil>'. Skapar batch om kod saknas."""
     try:
-        if not kod:
-            if not tagg:
-                raise ValueError("tagg eller kod krävs")
-            kod = W.create_batch(W.next_batch_kod(tagg), "video", f"# Create / Swap\n\n{onskan}\n")["kod"]
-            (W.batch_dir(kod, "video") / "namn.txt").write_text(("Swap: " + (namn or onskan or lank))[:80])
-        src = lank
-        if file is not None:
-            d = W.batch_dir(kod, "video") / "reference"
-            d.mkdir(exist_ok=True)
-            src = str(d / Path(file.filename).name.replace(" ", "_"))
-            with open(src, "wb") as fh:
-                while chunk := await file.read(1 << 20):
-                    fh.write(chunk)
-        if not src:
-            raise ValueError("ladda upp en fil eller ge en länk")
+        kod, src = await _klipp_in(tagg, kod, lank, onskan, namn, file)
         s = SW.new_swap(kod, src, onskan, start, slut or None, json.loads(val or "{}"), modell, sekunder, upplosning, namn)
         return s
     except Exception as e:
@@ -623,7 +631,7 @@ def swap_run(kod: str, sid: str, b: RunBody, user: str = Depends(auth)):
     except Exception as e:
         err(e)
     if not b.godkann_kostnad:
-        return {"status": "kräver godkännande", "kostnad": SW.estimate(s["modell"], int(s["sekunder"]), s["upplosning"])}
+        return {"status": "kräver godkännande", "kostnad": SW.estimate_for(s)}
     if jobs.running_for(kod):
         return {"status": "upptagen", "jobb": jobs.running_for(kod)}
     j = jobs.start_module(f"swap {sid}", "studio.video.swap", [kod, sid, "kor"], kod=kod, lab="video", kostnad=f"ca {s['kostnad']['uppskattad']} credits", steg="swap",
@@ -651,10 +659,84 @@ def swap_delete(kod: str, sid: str, user: str = Depends(auth)):
         err(e)
 
 
+# ---------- Flera delar: byt flera scener i en hel video ----------
+@app.get("/api/flera/list")
+def flera_list(tagg: str = "", kod: str = "", user: str = Depends(auth)):
+    return MU.lista(tagg, kod)
+
+
+@app.post("/api/flera/new")
+async def flera_new(tagg: str = Form(""), kod: str = Form(""), lank: str = Form(""), onskan: str = Form(""), val: str = Form("{}"),
+                    modell: str = Form("bytedance/seedance-2-mini"), namn: str = Form(""), file: UploadFile | None = File(None), user: str = Depends(auth)):
+    """Steg 1: hämta hela videon och hitta scenerna. Gratis."""
+    from starlette.concurrency import run_in_threadpool
+    try:
+        kod, src = await _klipp_in(tagg, kod, lank, onskan, namn, file)
+        return await run_in_threadpool(MU.new, kod, src, onskan, json.loads(val or "{}"), modell, "720p", namn)
+    except Exception as e:
+        err(e)
+
+
+@app.get("/api/flera/{kod}/{mid}")
+def flera_get(kod: str, mid: str, user: str = Depends(auth)):
+    try:
+        return {**MU.load(kod, mid), "jobb": jobs.running_for(kod)}
+    except Exception as e:
+        err(e)
+
+
+class FleraBody(BaseModel):
+    scener: list[int] = []
+    onskan: str | None = None
+    val: dict | None = None
+    modell: str | None = None
+    onskan_per_scen: dict[int, str] | None = None
+    vid: float | None = None
+    nr: int | None = None
+    godkann_kostnad: bool = False
+    status: str = ""
+
+
+@app.post("/api/flera/{kod}/{mid}/{steg}")
+def flera_steg(kod: str, mid: str, steg: str, b: FleraBody, user: str = Depends(auth)):
+    """dela (vid) · ihop (nr) · valj (scener) · tolka · kor (kräver godkann_kostnad) · satt · status"""
+    try:
+        m = MU.load(kod, mid)
+        j = jobs.running_for(kod)
+        if j:
+            return {"status": "upptagen", "jobb": j}
+        if steg == "dela":
+            return MU.dela(kod, mid, b.vid or 0)
+        if steg == "ihop":
+            return MU.sla_ihop(kod, mid, -1 if b.nr is None else b.nr)
+        if steg == "valj":
+            return MU.valj(kod, mid, b.scener, b.onskan, b.val, b.modell, b.onskan_per_scen)
+        if steg == "status":
+            return MU.set_status(kod, mid, b.status, user)
+        if steg == "kor" and not b.godkann_kostnad:
+            return {"status": "kräver godkännande", "kostnad": m["kostnad"]}
+        if steg not in ("tolka", "kor", "satt"):
+            raise ValueError("okänt steg")
+        return {"status": "startad", "jobb_id": MU.starta(kod, mid, steg)["id"]}
+    except Exception as e:
+        err(e)
+
+
+@app.delete("/api/flera/{kod}/{mid}")
+def flera_delete(kod: str, mid: str, user: str = Depends(auth)):
+    try:
+        if jobs.running_for(kod):
+            raise ValueError("ett jobb körs, vänta tills det är klart")
+        return MU.delete(kod, mid)
+    except Exception as e:
+        err(e)
+
+
 @app.get("/api/review")
 def review(tagg: str = "", user: str = Depends(auth)):
     """Allt som genererats och väntar på ett ja: swappar, karaktärer, rum, produktark."""
-    items = [{"typ": "swap", **s} for s in SW.list_swaps(tagg) if s["status"] in ("att_granska", "godkand", "avbojd")]
+    items = [{"typ": "swap", **s} for s in SW.list_swaps(tagg) if s["status"] in ("att_granska", "godkand", "avbojd") and not s.get("flera")]
+    items += [{"typ": "flera", **m} for m in MU.lista(tagg) if m["har_resultat"] and m["status"] in ("att_granska", "godkand", "avbojd")]
     for b in BR.list_brands():
         if tagg and b["tagg"] != tagg:
             continue

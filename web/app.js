@@ -504,6 +504,7 @@ async function route() {
     if (root === '#settings') return settingsView();
     document.body.classList.remove('nolist');
     batchList('video'); crumb([t('nav.editing'), brandLabel()]);
+    if (c && location.hash.split('/')[4] === 'flera') return fleraView(c, location.hash.split('/')[5]);
     if (c && location.hash.split('/')[4] === 'swap') return swapView(c, location.hash.split('/')[5]);
     if (c) return batchView('video', c);
     $('#content').innerHTML = `<div class="card"><h3>${t('nav.editing')}</h3><div class="muted">${t('editing_empty')}</div><div class="row" style="margin-top:10px"><button class="primary" id="e_new">＋ ${t('new_batch')}</button><button id="e_swap">⇄ ${t('new_swap')}</button></div></div>`;
