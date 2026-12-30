@@ -19,6 +19,7 @@ from pathlib import Path
 from ..config import HOME, load_settings
 from ..workspace import batch_dir, write_laget, tag_of, list_batches
 from .. import providers as P, brands as BR, knowledge as K, gen
+from PIL import Image
 from .probe import probe, frame_at, contact_sheet, run as sh
 
 PLAN_V = 2          # höjs när planen måste skrivas om (2: planen bygger på hur produkten ser ut på fotona)
@@ -278,6 +279,15 @@ Compare the product in image 1 with the photos part by part: shape, controls, di
 Answer with JSON: {{"poang": 1-10, "fel": ["short, concrete, in English: what is wrong and what it should be"], "kommentar": "en rad på svenska"}}"""
 
 
+def _akta_png(p: Path) -> None:
+    """Kie kan lämna en JPEG fast filen heter .png. ffmpeg (och ibland Kie själv) går på namnet, så gör om den till en riktig PNG."""
+    with Image.open(p) as im:
+        if im.format == "PNG":
+            return
+        im = im.convert("RGB")
+    im.save(p, format="PNG")
+
+
 def _kolla_startbild(s: dict, d: Path, pimgs: list[Path], log) -> dict:
     pl = s["plan"]
     if not pimgs or not pl.get("produkt", {}).get("byts"):
@@ -285,7 +295,11 @@ def _kolla_startbild(s: dict, d: Path, pimgs: list[Path], log) -> dict:
     till = lambda k: pl.get(k, {}).get("till", "-")  # noqa: E731
     try:
         # en mindre kopia räcker och håller sig under modellernas gräns för bildstorlek
-        gen_liten = frame_at(d / "startbild.png", 0, d / "startbild_liten.jpg", width=1080)
+        gen_liten = d / "startbild_liten.jpg"
+        with Image.open(d / "startbild.png") as im:
+            im = im.convert("RGB")
+            im.thumbnail((1080, 1920))
+            im.save(gen_liten, quality=92)
         q = _json_from(P.get("vision").text(KOLLA_START.format(utseende=s.get("utseende") or "-", person=till("person"), miljo=till("miljo"), produkt=till("produkt")),
                                             images=[str(gen_liten), *map(str, pimgs)]))
         q["poang"] = float(q["poang"])
@@ -325,15 +339,22 @@ def kor(kod: str, sid: str, log=print) -> dict:
                          + (f" The product: {s['utseende']}" if s.get("utseende") else ""))
         prompt = s["plan"]["prompt_startbild"] + "\n\nImage 1 is the original first frame: keep its exact framing, pose, camera angle and lighting. " + " ".join(notes)
         gammal = s["steg"].get("startbild") or {}
-        if gammal.get("prompt") == prompt and gammal.get("ok") and not s["steg"].get("video") and (d / "startbild.png").exists():
+        samma = gammal.get("prompt") == prompt and not s["steg"].get("video") and (d / "startbild.png").exists()
+        if samma:
+            _akta_png(d / "startbild.png")
+        if samma and gammal.get("ok"):
             log("  startbilden är redan gjord och godkänd, den görs inte om")
         else:
             rattning = ""
             for forsok in (1, 2):
-                r1 = gen.run_image(prompt + rattning, refs, d / "startbild.png", aspect=s["aspect"], resolution="2K", log=log, kod=kod, vad=f"swap {sid} startbild")
-                s["kostnad"]["verklig"] += r1["credits"]
-                s["steg"]["startbild"] = {**r1, "prompt": prompt, "ok": False}
-                save(s)
+                if forsok == 1 and samma and "kontroll" not in gammal:
+                    log("  startbilden är redan betald men inte kontrollerad, den kontrolleras nu")
+                else:
+                    r1 = gen.run_image(prompt + rattning, refs, d / "startbild.png", aspect=s["aspect"], resolution="2K", log=log, kod=kod, vad=f"swap {sid} startbild")
+                    s["kostnad"]["verklig"] += r1["credits"]
+                    s["steg"]["startbild"] = {**r1, "prompt": prompt, "ok": False}
+                    save(s)
+                    _akta_png(d / "startbild.png")
                 q1 = _kolla_startbild(s, d, pimgs, log)
                 s["steg"]["startbild"].update(ok=q1["poang"] >= MIN_STARTBILD, kontroll=q1)
                 save(s)

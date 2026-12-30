@@ -2,6 +2,7 @@
 import json, os, tempfile, unittest
 from pathlib import Path
 from unittest import mock
+from PIL import Image
 os.environ.setdefault("STUDIO_HOME", tempfile.mkdtemp())
 from studio import workspace as W, gen, brands as BR, providers as P  # noqa: E402
 from studio.config import ensure_home  # noqa: E402
@@ -27,7 +28,7 @@ class FejkKie:
 
     def download(self, url, out):
         if out.suffix == ".png":
-            run(["ffmpeg", "-y", "-f", "lavfi", "-i", "color=gray:s=360x640", "-frames:v", "1", str(out)])
+            Image.new("RGB", (1536, 2752), "gray").save(out, format="JPEG")   # som Kie: JPEG fast filen heter .png
         else:
             run(["ffmpeg", "-y", "-f", "lavfi", "-i", "color=gray:s=360x640:d=4", str(out)])
 
@@ -43,6 +44,9 @@ class FejkModell:
         if "ONE product" in prompt:
             return '{"look": "six square buttons and a digital display", "not": "round knobs"}'
         if "Image 1 is an AI-edited" in prompt:
+            assert Path(images[0]).exists()
+            if self.poang[0] is None:
+                raise RuntimeError("modellen nere")
             return json.dumps({"poang": self.poang.pop(0), "fel": ["has round knobs"], "kommentar": "rattar kvar"})
         if "ANALYS AV" in prompt:
             return json.dumps({"produkt": {"byts": True, "till": "vår"}, "stilla": self.stilla, "prompt_startbild": "S", "prompt_video": "V"})
@@ -98,6 +102,16 @@ class Kor(unittest.TestCase):
         s, fel, kie, _ = self.kor([3, 4])
         self.assertIn("Startbilden blev inte rätt", str(fel))
         self.assertEqual(s["kostnad"]["verklig"], 12)
+
+    def test_okontrollerad_startbild_betalas_inte_igen(self):
+        s, fel, kie, _ = self.kor([None])
+        self.assertIn("Kunde inte kontrollera", str(fel))
+        self.assertEqual(len(kie.anrop), 1)
+        s, fel, kie, _ = self.kor([9], stilla=True)
+        self.assertIsNone(fel)
+        self.assertEqual([a[0].split("/")[-1] for a in kie.anrop], ["seedance-2-mini"])
+        with Image.open(SW._dir(self.kod, self.s["id"]) / "startbild.png") as im:
+            self.assertEqual(im.format, "PNG")
 
     def test_godkand_startbild_betalas_inte_tva_ganger(self):
         self.kor([9], trasig=True)
