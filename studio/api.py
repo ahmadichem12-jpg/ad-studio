@@ -145,7 +145,7 @@ class NewBatch(BaseModel):
 @app.post("/api/batches")
 def new_batch(b: NewBatch, user: str = Depends(auth)):
     try:
-        return W.create_batch(b.kod or W.next_batch_kod(b.tagg), b.lab, b.brief)
+        return W.create_batch(b.kod, b.lab, b.brief) if b.kod else W.open_or_create(b.tagg, b.lab, b.brief)
     except Exception as e:
         err(e)
 
@@ -473,6 +473,36 @@ def gold(tagg: str = "", fil: str = "", user: str = Depends(auth)):
 @app.get("/api/brands")
 def brands(user: str = Depends(auth)):
     return BR.list_brands()
+
+
+@app.get("/api/shops")
+def shops(user: str = Depends(auth)):
+    return BR.list_shops()
+
+
+class ShopBody(BaseModel):
+    namn: str
+
+
+@app.post("/api/shops")
+def new_shop(b: ShopBody, user: str = Depends(auth)):
+    try:
+        return BR.create_shop(b.namn)
+    except Exception as e:
+        err(e)
+
+
+class ShopProductBody(BaseModel):
+    tagg: str
+    produkt: str = ""
+
+
+@app.post("/api/shops/{shop}/products")
+def new_shop_product(shop: str, b: ShopProductBody, user: str = Depends(auth)):
+    try:
+        return BR.add_product(shop, b.tagg, b.produkt)
+    except Exception as e:
+        err(e)
 
 
 @app.get("/api/brands/{tagg}/{kind}")

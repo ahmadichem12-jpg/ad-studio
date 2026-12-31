@@ -246,6 +246,33 @@ def link(kod: str, lab: str = "video") -> str:
     return f"{load_settings()['bas_url'].rstrip('/')}/#lab/{lab}/{tag_of(kod)}/{kod}"
 
 
+def tolka_batch(text: str) -> tuple[str, int | None]:
+    """'P009', 'p009 batch 2', 'P009-batch2', 'P009 2' eller 'norwik 2' -> (tagg, nummer eller None)."""
+    s = (text or "").strip()
+    m = re.fullmatch(r"(.+?)[\s_-]*batch[\s_-]*(\d+)", s, re.I) or re.fullmatch(r"(.+?)[\s-]+(\d+)", s)
+    namn, nr = (m[1].strip(), int(m[2])) if m else (s, None)
+    from .knowledge import list_products
+    traffar = [p["tagg"] for p in list_products() if "-" in p["fil"] and p["fil"].split("-", 1)[1].lower() == namn.lower()]
+    if len(traffar) > 1:
+        raise ValueError(f"{namn} har flera projekt ({', '.join(traffar)}). Skriv projektet, t.ex. {traffar[0]} batch 1")
+    tagg = traffar[0] if traffar else namn.upper() if re.fullmatch(r"p\d+", namn, re.I) else namn
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", tagg) or nr == 0:
+        raise ValueError(f"förstår inte {s!r}. Skriv t.ex. P009 eller P009 batch 2")
+    return tagg, nr
+
+
+def open_or_create(text: str, lab: str = "video", brief: str = "") -> dict:
+    """Skapar batchen, eller öppnar den om numret redan finns (fanns=True, inget skrivs över). Utan nummer: nästa lediga."""
+    tagg, nr = tolka_batch(text)
+    kod = f"{tagg}-batch{nr}" if nr else next_batch_kod(tagg)
+    if (lab_dir(lab) / kod).exists():
+        return {"kod": kod, "tagg": tagg, "lab": lab, "lank": link(kod, lab), "fanns": True}
+    for annan in LABS:
+        if annan != lab and (lab_dir(annan) / kod).exists():
+            raise ValueError(f"{kod} finns redan i {annan}. Välj ett annat nummer")
+    return {**create_batch(kod, lab, brief), "tagg": tagg, "fanns": False}
+
+
 def create_batch(kod: str, lab: str = "video", brief: str = "") -> dict:
     d = batch_dir(kod, lab, create=True)
     if brief and not (d / "brief.md").exists():

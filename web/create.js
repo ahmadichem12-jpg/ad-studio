@@ -40,7 +40,7 @@ async function createView(tab) {
   if (tab === 'staticbrief') { $('#content').innerHTML = head; const w = document.createElement('div'); $('#content').appendChild(w); const h = $('#content'); newBatchForm('static'); h.insertAdjacentHTML('afterbegin', head); return; }
   if (tab === 'videobrief') { newBatchForm('video'); $('#content').insertAdjacentHTML('afterbegin', head); return; }
   if (tab === 'swapstatic') { $('#content').innerHTML = head + `<div class="card"><h3>${t('cr.swap_static')}</h3><div class="muted">${t('cr.swap_static_sub')}</div><div class="row" style="margin-top:10px"><button class="primary" id="ss_go">＋ ${t('new_batch')}</button></div></div>`; $('#ss_go').onclick = () => newBatchForm('static'); return; }
-  if (!b) { $('#content').innerHTML = head + `<div class="card muted">${t('pick_brand_first')}</div>`; return; }
+  if (!b) { $('#content').innerHTML = head + `${productPick()}`; return; }
   const [m, lib, chars, rooms, cat, swaps] = await Promise.all([models(), api('/api/swaps?tagg=' + b.tagg), api(`/api/brands/${b.tagg}/characters`), api(`/api/brands/${b.tagg}/rooms`), api(`/api/brands/${b.tagg}/catalog`), api('/api/swaps/list?tagg=' + b.tagg).then(x => x.filter(s => !s.flera))]);
   const hela = await api('/api/flera/list?tagg=' + b.tagg), flera = CR.del === 'flera';
   const est = await api(`/api/gen/estimate?modell=${encodeURIComponent(CR.modell)}&sekunder=${CR.sek}`);
@@ -229,7 +229,7 @@ function watchSwapJob(kod, sid, jid) {
 let RV = { typ: 'alla', st: 'att_granska' };
 async function reviewView() {
   crumb([t('nav.produce'), 'Review', brandLabel()]);
-  const items = await api('/api/review' + (BRAND ? '?tagg=' + BRAND : ''));
+  const items = (await api('/api/review' + (BRAND ? '?tagg=' + BRAND : ''))).filter(inBrand);
   const typer = [['alla', t('rv.all')], ['swap', t('rv.swaps')], ['flera', t('fl.whole')], ['characters', 'Characters'], ['rooms', 'Rooms'], ['catalog', 'Catalog']];
   const sts = [['att_granska', t('rv.to_review')], ['godkand', t('rv.approved')], ['avbojd', t('rv.rejected')]];
   const norm = x => x.status === 'fel' ? 'att_granska' : x.status;
@@ -301,7 +301,7 @@ async function publishView() {
 async function cardsView(kind) {
   const b = curBrand();
   const titles = { characters: 'Characters', rooms: 'Rooms', personas: 'Personas', catalog: 'Catalog' };
-  if (!b) { $('#content').innerHTML = `<h2>${titles[kind]}</h2><div class="card muted">${t('pick_brand_first')}</div>`; return; }
+  if (!b) { $('#content').innerHTML = `<h2>${titles[kind]}</h2>${productPick()}`; return; }
   const cards = await api(`/api/brands/${b.tagg}/${kind}`);
   const fields = { characters: ['ålder', 'kläder', 'röst'], rooms: ['plats', 'ljus', 'tid på dygnet', 'detaljer'], personas: ['ålder', 'livssituation', 'problem', 'awareness', 'invändningar'], catalog: ['pris', 'före_pris', 'färg', 'mått', 'länk'] }[kind];
   const est = (await models()).bild[0];

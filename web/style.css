@@ -92,3 +92,4 @@ main{display:grid;grid-template-columns:270px 1fr;flex:1;min-height:0}body.nolis
 .fl .im{position:relative;cursor:pointer;background:#000}.fl .im img,.fl .im video{width:100%;aspect-ratio:9/16;object-fit:contain;display:block}.fl .nr,.fl .ck{position:absolute;top:6px;min-width:22px;height:22px;border-radius:11px;background:#000b;color:#fff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center}.fl .nr{left:6px}.fl .ck{right:6px;background:var(--accent)}
 .fl .cap{padding:6px 8px;font-size:12px}.fl .cap>*{display:block}.fl .tl{display:flex;gap:4px;padding:0 6px 6px}.fl .tl button{flex:1;padding:4px;font-size:11px}.warn{color:var(--warn)}
 .flplan{display:flex;gap:12px;align-items:center;border-top:1px solid var(--line);padding:8px 0;font-size:13px}.flplan>div{flex:1}.flplan>div span{display:block}
+.brandmenu a.prod{padding:6px 12px 6px 46px;font-size:13px}.brandmenu a.add{color:var(--muted)}

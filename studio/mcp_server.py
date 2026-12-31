@@ -38,9 +38,9 @@ def lista_batcher(lab: str = "video", max_antal: int = 30, sok: str = "") -> str
     return J(W.list_batches(lab, sok, max_antal))
 
 
-@server.tool(description="Skapa en ny batch (<TAGG>-batch<nr>). Utan kod: nästa lediga nummer för taggen. brief = brief.md.")
+@server.tool(description="Skapa en ny batch (<TAGG>-batch<nr>). Utan kod: nästa lediga nummer för taggen. tagg får även vara 'P009 batch 2' eller 'norwik 2'; finns batchen öppnas den (fanns=true). brief = brief.md.")
 def ny_batch(tagg: str, kod: str = "", lab: str = "video", brief: str = "") -> str:
-    return J(W.create_batch(kod or W.next_batch_kod(tagg), lab, brief))
+    return J(W.create_batch(kod, lab, brief) if kod else W.open_or_create(tagg, lab, brief))
 
 
 @server.tool(description="Hela läget för en batch: varianter och versioner, filer, anteckningar, godkännanden, jobb, publicering och LÄGET.md. Läs innan du ändrar något.")

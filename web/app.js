@@ -2,7 +2,7 @@
    Rutter: #hq | #lab/video/<TAGG>/<KOD> (AI Editing) | #todo | #produce[/static/<TAGG>/<KOD>|/steps|/voices]
            #swaps/(library|mine|characters|rooms) | #brand/(catalog|personas|knowledge...) | #keys | #settings | #knowledge/... */
 let T = {}, LANG = localStorage.lang || 'sv', ME = null, SETTINGS = null, TOKEN = localStorage.studio_token || '';
-let BRANDS = [], BRAND = localStorage.brand || '', BATCHES = { video: [], static: [] }, JOBS = { kors_nu: [], senaste: [] };
+let BRANDS = [], SHOPS = [], SHOP = localStorage.shop || '', BRAND = localStorage.brand || '', BATCHES = { video: [], static: [] }, JOBS = { kors_nu: [], senaste: [] };
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const t = (k, vars = {}) => { let v = k.split('.').reduce((o, p) => (o || {})[p], T); if (v === undefined) v = k; return String(v).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? ''); };
@@ -25,20 +25,44 @@ async function loadLang() { T = await api('/api/i18n/' + LANG); $('#lang').value
 $('#lang').onchange = async e => { LANG = e.target.value; localStorage.lang = LANG; await loadLang(); route(); };
 
 /* ---------- brand & meny ---------- */
+/* Brand (SHOP, t.ex. norwik) -> produkt (BRAND = taggen, t.ex. P007) -> batch. Tom BRAND = alla produkter i brandet. */
 const curBrand = () => BRANDS.find(b => b.tagg === BRAND) || null;
-const inBrand = b => !BRAND || b.tagg === BRAND;
+const curShop = () => SHOPS.find(s => s.id === SHOP) || null;
+const shopOf = tagg => SHOPS.find(s => s.produkter.includes(tagg)) || null;
+const shopTags = () => { const s = curShop(); return s ? s.produkter : BRANDS.map(b => b.tagg); };
+const inBrand = b => BRAND ? b.tagg === BRAND : !SHOP || shopTags().includes(b.tagg);
+const prodName = tagg => { const b = BRANDS.find(x => x.tagg === tagg); return tagg + (b && b.produkt ? ' · ' + b.produkt : ''); };
+const batchNr = b => +(b.kod.match(/-batch(\d+)/) || [])[1] || 0;
 const initials = s => (s || '?').replace(/[^a-zA-Z0-9åäöÅÄÖ]/g, '').slice(0, 2).toUpperCase();
+function pick(shop, tagg) {
+  BRAND = tagg || ''; SHOP = tagg ? (shopOf(tagg) || { id: '' }).id : shop || '';
+  localStorage.brand = BRAND; localStorage.shop = SHOP; brandCard(); nav(); statusBar();
+}
+/* Knappar för att välja produkt när en sida behöver exakt en. */
+const productPick = () => `<div class="card"><div class="muted" style="margin-bottom:10px">${t('pick_product_first')}</div><div class="row">${shopTags().map(x => `<button data-pickprod="${esc(x)}">${esc(prodName(x))}</button>`).join('')}${SHOP ? `<a href="#keys/product"><button>＋ ${t('new_product')}</button></a>` : ''}</div></div>`;
+document.addEventListener('click', e => { const x = e.target.closest('[data-pickprod]'); if (x) { pick('', x.dataset.pickprod); route(); } });
 function brandCard() {
-  const b = curBrand();
-  $('#brandcard').innerHTML = `<div class="av" style="background:${b ? hue(b.tagg) : '#444'}">${b ? initials(b.namn) : '∗'}</div><div><div class="nm">${b ? esc(b.namn) : t('all_brands')}</div><div class="tg">${b ? esc(b.tagg) : BRANDS.length + ' brands'}</div></div><span class="caret">⌄</span>`;
+  const b = curBrand(), s = curShop(), namn = s ? s.namn : b ? b.tagg : t('all_brands');
+  $('#brandcard').innerHTML = `<div class="av" style="background:${s || b ? hue(s ? s.id : b.tagg) : '#444'}">${s || b ? initials(namn) : '∗'}</div><div><div class="nm">${esc(namn)}</div><div class="tg">${b ? esc(prodName(b.tagg)) : s ? `${s.produkter.length} ${t('products_n')}` : SHOPS.length + ' brands'}</div></div><span class="caret">⌄</span>`;
   $('#brandcard').onclick = e => {
     if ($('.brandmenu')) { $('.brandmenu').remove(); return; }
     const m = document.createElement('div'); m.className = 'brandmenu';
-    m.innerHTML = `<a data-b=""><span class="av" style="background:#444;width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:11px">∗</span>${t('all_brands')}</a>` +
-      BRANDS.map(x => `<a data-b="${x.tagg}"><span style="background:${hue(x.tagg)};width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:11px;color:#fff">${initials(x.namn)}</span>${esc(x.namn)}<small>${x.tagg} · ${x.batcher.video + x.batcher.static}</small></a>`).join('') +
+    const antal = x => x.batcher.video + x.batcher.static;
+    const av = (bg, txt) => `<span style="background:${bg};width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:11px;color:#fff;flex:none">${txt}</span>`;
+    const prod = x => `<a class="prod" data-p="${esc(x.tagg)}">${esc(prodName(x.tagg))}<small>${antal(x)}</small></a>`;
+    const utan = BRANDS.filter(x => !shopOf(x.tagg));
+    m.innerHTML = `<a data-s="">${av('#444', '∗')}${t('all_brands')}</a>` +
+      SHOPS.map(x => { const ps = BRANDS.filter(b => x.produkter.includes(b.tagg)); return `<a data-s="${esc(x.id)}">${av(hue(x.id), esc(initials(x.namn)))}<b>${esc(x.namn)}</b><small>${ps.reduce((n, b) => n + antal(b), 0)}</small></a>${ps.map(prod).join('')}<a class="prod add" data-np="${esc(x.id)}">＋ ${t('new_product')}</a>`; }).join('') +
+      (utan.length ? `<div class="sec" style="padding:8px 12px 2px;margin:0">${t('no_brand')}</div>${utan.map(prod).join('')}` : '') +
       `<a data-new="1">＋ ${t('new_brand')}</a>`;
     $('#brandcard').appendChild(m); e.stopPropagation();
-    m.querySelectorAll('a').forEach(a => a.onclick = ev => { ev.stopPropagation(); m.remove(); if (a.dataset.new) { location.hash = '#keys/new'; return; } BRAND = a.dataset.b; localStorage.brand = BRAND; brandCard(); route(); });
+    m.querySelectorAll('a').forEach(a => a.onclick = ev => {
+      ev.stopPropagation(); m.remove(); const d = a.dataset;
+      if (d.new) { location.hash = '#keys/new'; return; }
+      if (d.np) { pick(d.np, ''); if (location.hash === '#keys/product') route(); else location.hash = '#keys/product'; return; }
+      pick(d.s, d.p);
+      if (/^#(lab\/video|produce\/(static|edit))\/.+\/|^#keys\/(new|product)/.test(location.hash)) location.hash = '#hq'; else route();
+    });
   };
 }
 document.addEventListener('click', () => { const m = $('.brandmenu'); if (m) m.remove(); });
@@ -59,14 +83,15 @@ function nav() {
 function todoCount() { return BATCHES.video.concat(BATCHES.static).filter(inBrand).reduce((n, b) => n + b.oppna_anteckningar + (b.publicering && b.publicering.status === 'queued' ? 1 : 0), 0); }
 
 async function refreshData() {
-  const [brands, v, s, j] = await Promise.all([api('/api/brands'), api('/api/batches?lab=video&max_antal=500'), api('/api/batches?lab=static&max_antal=500'), api('/api/jobs')]);
-  BRANDS = brands; BATCHES = { video: v, static: s }; JOBS = j;
+  const [shops, brands, v, s, j] = await Promise.all([api('/api/shops'), api('/api/brands'), api('/api/batches?lab=video&max_antal=500'), api('/api/batches?lab=static&max_antal=500'), api('/api/jobs')]);
+  SHOPS = shops; BRANDS = brands; BATCHES = { video: v, static: s }; JOBS = j;
   if (BRAND && !BRANDS.find(b => b.tagg === BRAND)) BRAND = '';
-  if (!BRAND && BRANDS.length === 1 && localStorage.brand === undefined) { BRAND = BRANDS[0].tagg; localStorage.brand = BRAND; }
+  if (BRAND) SHOP = (shopOf(BRAND) || { id: '' }).id;
+  else if (!curShop()) SHOP = SHOPS.length === 1 && localStorage.shop === undefined ? SHOPS[0].id : '';
   brandCard(); nav(); statusBar();
 }
 function statusBar() {
-  const running = JOBS.kors_nu.filter(j => !BRAND || !j.kod || (j.kod || '').startsWith(BRAND + '-'));
+  const running = JOBS.kors_nu.filter(j => !j.kod || inBrand({ tagg: j.kod.split('-')[0] }));
   const queued = BATCHES.video.concat(BATCHES.static).filter(b => inBrand(b) && b.publicering && b.publicering.status === 'queued');
   const n = running.length + queued.length;
   $('#jobbar .dot').className = 'dot' + (JOBS.kors_nu.length ? ' on' : '');
@@ -78,7 +103,7 @@ function statusBar() {
   $$('[data-cancelpub]').forEach(x => x.onclick = async () => { await api(`/api/batches/${x.dataset.cancelpub}/publish/cancel`, { method: 'POST' }); await refreshData(); route(); });
 }
 function crumb(parts) { $('#crumb').innerHTML = parts.map((p, i) => (i ? '<span class="sep">/</span>' : '') + (i === parts.length - 1 ? `<b>${esc(p)}</b>` : `<span>${esc(p)}</span>`)).join('') + '<span class="help" title="?">?</span>'; }
-const brandLabel = () => { const b = curBrand(); return b ? `${b.tagg} ${b.namn}` : t('all_brands'); };
+const brandLabel = () => { const s = curShop(); return [s && s.namn, BRAND && prodName(BRAND)].filter(Boolean).join(' / ') || t('all_brands'); };
 
 /* ---------- Headquarters ---------- */
 async function hqView() {
@@ -87,11 +112,20 @@ async function hqView() {
   const tasks = await api('/api/tasks').catch(() => []);
   const b = curBrand();
   const cnt = s => bs.filter(x => x.status === s).length;
-  $('#content').innerHTML = `<div class="row top"><div><h2>${b ? esc(b.namn) : t('all_brands')} <span class="muted">${b ? b.tagg : ''}</span></h2><span class="muted">${t('hq_sub')}</span></div><div class="row"><button class="primary" id="hq_new">＋ ${t('new_batch')}</button>${b ? `<a href="#knowledge/products/${b.tagg}"><button>${t('brand_profile')}</button></a>` : ''}</div></div>
+  $('#content').innerHTML = `<div class="row top"><div><h2>${esc(curShop() ? curShop().namn : b ? b.tagg : t('all_brands'))} <span class="muted">${b && curShop() ? esc(prodName(b.tagg)) : ''}</span></h2><span class="muted">${t('hq_sub')}</span></div><div class="row">${SHOP ? `<a href="#keys/product"><button>＋ ${t('new_product')}</button></a>` : `<a href="#keys/new"><button>＋ ${t('new_brand')}</button></a>`}<button class="primary" id="hq_new">＋ ${t('new_batch')}</button>${b ? `<a href="#knowledge/products/${b.tagg}"><button>${t('brand_profile')}</button></a>` : ''}</div></div>
   <div class="kpi">${[['batches', bs.length], ['open_notes', bs.reduce((n, x) => n + x.oppna_anteckningar, 0)], ['status.review', cnt('review')], ['status.approved', cnt('approved')], ['status.published', cnt('published') + cnt('queued')]].map(([k, n]) => `<div class="card"><div class="n">${n}</div><div class="muted">${t(k)}</div></div>`).join('')}</div>
+  ${BRAND ? '' : `<div class="grid3" style="margin-top:14px">${shopTags().map(prodCard).join('') || `<div class="card muted">${t('no_products')}</div>`}</div>`}
   <div class="grid2" style="margin-top:14px"><div class="card"><h3>${t('latest_batches')}</h3>${bs.slice(0, 8).map(x => `<div class="note"><a href="${x.lab === 'video' ? '#lab/video' : '#produce/static'}/${x.tagg}/${x.kod}"><b>${x.kod}</b></a> ${x.namn ? '· ' + esc(x.namn) : ''} <span class="badge ${x.status}">${t('status.' + x.status)}</span> <span class="muted">${x.lab} · ${fmt(x.andrad)}</span></div>`).join('') || `<span class="muted">${t('nothing_yet')}</span>`}</div>
   <div class="card"><h3>${t('latest_tasks')}</h3>${tasks.slice(0, 8).map(x => `<div class="note"><b>${esc(x.uppgift.slice(0, 80))}</b> <span class="badge">${x.status}</span> <span class="muted">${fmt(x.start)} ${x.kod || ''}</span></div>`).join('') || `<span class="muted">${t('nothing_yet')}</span>`}</div></div>`;
   $('#hq_new').onclick = () => newBatchForm('video');
+  $$('[data-newin]').forEach(x => x.onclick = () => newBatchForm('video', x.dataset.newin));
+}
+/* En produkt med alla sina batcher i nummerordning. */
+function prodCard(tagg) {
+  const bs = BATCHES.video.concat(BATCHES.static).filter(x => x.tagg === tagg).sort((a, b) => batchNr(a) - batchNr(b) || a.kod.localeCompare(b.kod));
+  const s = SHOP ? null : shopOf(tagg);
+  return `<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">${esc(prodName(tagg))}</h3><button class="icon" data-newin="${esc(tagg)}" title="${t('new_batch')}">＋</button></div>${s ? `<div class="muted">${esc(s.namn)}</div>` : ''}
+    ${bs.map(x => `<div class="note"><a href="${x.lab === 'video' ? '#lab/video' : '#produce/static'}/${x.tagg}/${x.kod}"><b>${esc(x.kod.slice(tagg.length + 1).replace(/^batch(\d+)/, 'Batch $1'))}</b></a> ${x.namn ? '· ' + esc(x.namn) : ''} <span class="badge ${x.status}">${t('status.' + x.status)}</span></div>`).join('') || `<div class="muted" style="margin-top:8px">${t('no_batches')}</div>`}</div>`;
 }
 
 /* ---------- batch-lista (AI Editing / Producera) ---------- */
@@ -100,21 +134,26 @@ function batchList(lab) {
   const bs = BATCHES[lab].filter(inBrand);
   const review = bs.filter(b => b.oppna_anteckningar || (b.status === 'review'));
   const rest = bs.filter(b => !review.includes(b));
-  const item = b => { const vs = Object.keys(b.varianter); const g = b.godkanda.length; return `<a href="${lab === 'video' ? '#lab/video' : '#produce/static'}/${b.tagg}/${b.kod}" class="bitem ${b.kod === cur ? 'active' : ''}"><span class="st ${b.jobb_kors ? 'run' : b.oppna_anteckningar ? 'warn' : vs.length && g === vs.length ? 'ok' : ''}"></span><b>${b.kod}</b>${b.namn ? `<small>${esc(b.namn)}</small>` : ''}<small>${vs.length} ${lab === 'video' ? t('hooks') : t('statics')} · ${g}/${vs.length} ${t('approved_short')}${b.oppna_anteckningar ? ` · ${b.oppna_anteckningar} 📝` : ''}${BRAND ? '' : ' · ' + b.tagg}</small></a>`; };
+  const item = b => { const vs = Object.keys(b.varianter); const g = b.godkanda.length; return `<a href="${lab === 'video' ? '#lab/video' : '#produce/static'}/${b.tagg}/${b.kod}" class="bitem ${b.kod === cur ? 'active' : ''}"><span class="st ${b.jobb_kors ? 'run' : b.oppna_anteckningar ? 'warn' : vs.length && g === vs.length ? 'ok' : ''}"></span><b>${b.kod}</b>${b.namn ? `<small>${esc(b.namn)}</small>` : ''}<small>${vs.length} ${lab === 'video' ? t('hooks') : t('statics')} · ${g}/${vs.length} ${t('approved_short')}${b.oppna_anteckningar ? ` · ${b.oppna_anteckningar} 📝` : ''}</small></a>`; };
+  const grupp = BRAND ? rest.map(item).join('') : shopTags().map(x => { const g = rest.filter(b => b.tagg === x).sort((a, b) => batchNr(a) - batchNr(b)); return `<div class="row" style="justify-content:space-between;margin-top:12px;flex-wrap:nowrap"><b style="font-size:13px">${esc(prodName(x))}</b><button class="icon" data-newin="${esc(x)}" title="${t('new_batch')}">＋</button></div>${g.map(item).join('')}`; }).join('');
   $('#list').innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:8px"><span class="sec" style="margin:0">${t('to_review')}</span><button class="icon" id="newb" title="${t('new_batch')}">＋</button></div>${review.map(item).join('') || `<div class="muted" style="padding:6px 10px;font-size:13px">${t('nothing_here')}</div>`}
-    <div class="sec" style="margin-top:18px">${t('open_now')}</div>${rest.map(item).join('') || `<div class="muted" style="padding:6px 10px;font-size:13px">${t('nothing_here')}</div>`}`;
+    <div class="sec" style="margin-top:18px">${t('open_now')}</div>${grupp || `<div class="muted" style="padding:6px 10px;font-size:13px">${t('nothing_here')}</div>`}`;
   $('#newb').onclick = () => newBatchForm(lab);
+  $$('#list [data-newin]').forEach(x => x.onclick = () => newBatchForm(lab, x.dataset.newin));
 }
-function newBatchForm(lab) {
-  const b = curBrand();
+function newBatchForm(lab, tagg0) {
+  document.body.classList.remove('nolist'); batchList(lab);
+  const tagg1 = tagg0 || BRAND || (shopTags().length === 1 ? shopTags()[0] : '');
   $('#content').innerHTML = `<div class="card" style="max-width:640px"><h3>${t('new_batch')} · ${t(lab + '_lab')}</h3>
-   <label class="l">${t('tag')}</label><input id="nb_tag" value="${b ? b.tagg : ''}" placeholder="P007"><label class="l">${t('name_optional')}</label><input id="nb_name" placeholder="t.ex. UGC-hooks vinter">
+   <label class="l">${t('product_and_batch')}</label><div class="row" style="margin-bottom:8px">${shopTags().map(x => `<button class="pill ${x === tagg1 ? 'on' : ''}" data-fill="${esc(x)}">${esc(prodName(x))}</button>`).join('')}</div><input id="nb_tag" value="${esc(tagg1)}" placeholder="P009 / P009 batch 2"><label class="l">${t('name_optional')}</label><input id="nb_name" placeholder="t.ex. UGC-hooks vinter">
    <label class="l">${t('brief')}</label><textarea id="nb_brief" placeholder="${t('brief_placeholder')}"></textarea><div class="row" style="margin-top:10px"><button class="primary" id="nb_go">${t('create')}</button></div></div>`;
+  $$('[data-fill]').forEach(x => x.onclick = () => { $('#nb_tag').value = x.dataset.fill; $$('[data-fill]').forEach(y => y.classList.toggle('on', y === x)); });
   $('#nb_go').onclick = async () => {
     const tagg = $('#nb_tag').value.trim(); if (!tagg) return;
     const nb = await api('/api/batches', { method: 'POST', body: { tagg, kod: '', lab, brief: $('#nb_brief').value } });
-    if ($('#nb_name').value.trim()) await api(`/api/batches/${lab}/${nb.kod}/name`, { method: 'PUT', body: { namn: $('#nb_name').value.trim() } });
-    await refreshData(); location.hash = `${lab === 'video' ? '#lab/video' : '#produce/static'}/${tagg}/${nb.kod}`;
+    if (nb.fanns) toast(t('batch_opened', { kod: nb.kod }));
+    else if ($('#nb_name').value.trim()) await api(`/api/batches/${lab}/${nb.kod}/name`, { method: 'PUT', body: { namn: $('#nb_name').value.trim() } });
+    await refreshData(); location.hash = `${lab === 'video' ? '#lab/video' : '#produce/static'}/${nb.tagg}/${nb.kod}`;
   };
 }
 
@@ -296,7 +335,7 @@ async function swapsView(part) {
   document.body.classList.add('nolist');
   crumb(['Swaps', { library: 'Library', mine: 'Mine', characters: 'Characters', rooms: 'Rooms' }[part] || 'Library', brandLabel()]);
   if (part === 'characters' || part === 'rooms') return cardsView(part);
-  const all = await api('/api/swaps' + (BRAND ? '?tagg=' + BRAND : ''));
+  const all = (await api('/api/swaps' + (BRAND ? '?tagg=' + BRAND : ''))).filter(inBrand);
   const items = part === 'mine' ? all.filter(x => x.godkand) : all;
   $('#content').innerHTML = `<div class="row top"><div><h2>${part === 'mine' ? 'Mine' : 'Library'}</h2><span class="muted">${part === 'mine' ? t('swaps_mine_sub') : t('swaps_library_sub')}</span></div><div class="row"><button class="primary" id="newswap">⇄ ${t('new_swap')}</button></div></div>
     <div class="gallery">${items.map(x => `<a class="g" href="#lab/video/${x.tagg}/${x.kod}"><video src="/media/video/${x.kod}/Exports/${x.fil}${TOKEN ? '?token=' + encodeURIComponent(TOKEN) : ''}" muted preload="metadata" onmouseenter="this.play()" onmouseleave="this.pause()"></video><div class="cap"><b>${x.kod} · ${x.variant} v${x.version}</b>${x.godkand ? '✓ ' + t('approved_short') + ' · ' : ''}${fmt(x.andrad)}</div></a>`).join('') || `<div class="muted">${t('nothing_yet')}</div>`}</div>`;
@@ -316,9 +355,9 @@ function newSwapForm() {
     const tagg = $('#sw_tag').value.trim(); if (!tagg) return;
     const url = $('#sw_url').value.trim(), wish = $('#sw_text').value.trim();
     const nb = await api('/api/batches', { method: 'POST', body: { tagg, kod: '', lab: 'video', brief: `# Format swap\n\nOriginal: ${url || (file ? 'reference/' + file.name : '–')}\n\n${wish}` } });
-    await api(`/api/batches/video/${nb.kod}/name`, { method: 'PUT', body: { namn: 'Swap: ' + (wish.slice(0, 40) || url.slice(0, 40)) } });
+    if (!nb.fanns) await api(`/api/batches/video/${nb.kod}/name`, { method: 'PUT', body: { namn: 'Swap: ' + (wish.slice(0, 40) || url.slice(0, 40)) } });
     if (file) { const fd = new FormData(); fd.append('mapp', 'reference'); fd.append('files', file); await api(`/api/batches/video/${nb.kod}/upload`, { method: 'POST', body: fd }); }
-    await refreshData(); location.hash = `#lab/video/${tagg}/${nb.kod}`;
+    await refreshData(); location.hash = `#lab/video/${nb.tagg}/${nb.kod}`;
     setTimeout(() => sendToClaude(t('swap_prompt', { kod: nb.kod, url: url || ('reference/' + (file ? file.name : '')), wish })), 400);
   };
 }
@@ -327,7 +366,7 @@ function newSwapForm() {
 async function cardsView(kind) {
   const b = curBrand();
   const titles = { characters: 'Characters', rooms: 'Rooms', personas: 'Personas', catalog: 'Catalog' };
-  if (!b) { $('#content').innerHTML = `<h2>${titles[kind]}</h2><div class="card muted">${t('pick_brand_first')}</div>`; return; }
+  if (!b) { $('#content').innerHTML = `<h2>${titles[kind]}</h2>${productPick()}`; return; }
   const cards = await api(`/api/brands/${b.tagg}/${kind}`);
   const fields = { characters: ['ålder', 'kön', 'utseende', 'kläder', 'röst'], rooms: ['plats', 'ljus', 'tid på dygnet', 'detaljer'], personas: ['ålder', 'livssituation', 'problem', 'awareness', 'invändningar'], catalog: ['pris', 'erbjudande', 'färg', 'mått', 'länk'] }[kind];
   $('#content').innerHTML = `<div class="row top"><div><h2>${titles[kind]} <span class="muted">${b.tagg}</span></h2><span class="muted">${t('cards_sub_' + kind)}</span></div><button class="primary" id="addcard">＋ ${t('new_card')}</button></div>
@@ -355,21 +394,31 @@ async function keysView(sub) {
   crumb([t('nav.keys')]); document.body.classList.add('nolist');
   const s = await api('/api/settings'); SETTINGS = s;
   if (sub === 'new') {
-    $('#content').innerHTML = `<div class="card" style="max-width:640px"><h3>＋ ${t('new_brand')}</h3><label class="l">${t('tag')}</label><input id="b_tag" placeholder="P008"><label class="l">${t('brand_name')}</label><input id="b_name" placeholder="norwik"><label class="l">${t('product_name')}</label><input id="b_prod" placeholder="Pannband med hörlurar">
+    $('#content').innerHTML = `<div class="card" style="max-width:640px"><h3>＋ ${t('new_brand')}</h3><label class="l">${t('brand_name')}</label><input id="b_name" placeholder="Norwik">
       <div class="row" style="margin-top:12px"><button class="primary" id="b_go">${t('create')}</button></div><div class="muted" style="margin-top:8px;font-size:12px">${t('new_brand_help')}</div></div>`;
     $('#b_go').onclick = async () => {
-      const tagg = $('#b_tag').value.trim().toUpperCase(), brand = $('#b_name').value.trim().toLowerCase().replace(/[^a-z0-9åäö-]/g, ''), prod = $('#b_prod').value.trim(); if (!tagg || !brand) { alert(t('new_brand_missing')); (tagg ? $('#b_name') : $('#b_tag')).focus(); return; }
-      const mall = await api('/api/knowledge/products/_mall').catch(() => ({ text: '' }));
-      const body = (mall.text || '').replace(/^\(.*\n\n/s, '').replace('<Brand>', brand).replace('<TAGG>', tagg).replace('<Produkt>', prod) || `# ${brand} · ${tagg} · ${prod}\n`;
-      await api('/api/knowledge/products/' + tagg, { method: 'PUT', body: { brand, text: body } });
-      await refreshData(); BRAND = tagg; localStorage.brand = tagg; brandCard(); location.hash = '#knowledge/products/' + tagg;
+      const namn = $('#b_name').value.trim(); if (!namn) { $('#b_name').focus(); return; }
+      const nytt = await api('/api/shops', { method: 'POST', body: { namn } });
+      await refreshData(); pick(nytt.id, ''); location.hash = '#keys/product';
+    };
+    return;
+  }
+  if (sub === 'product') {
+    const s0 = curShop();
+    if (!s0) { $('#content').innerHTML = `<div class="card"><div class="muted" style="margin-bottom:10px">${t('pick_brand_first')}</div><a href="#keys/new"><button class="primary">＋ ${t('new_brand')}</button></a></div>`; return; }
+    $('#content').innerHTML = `<div class="card" style="max-width:640px"><h3>＋ ${t('new_product')} · ${esc(s0.namn)}</h3><label class="l">${t('product_code')}</label><input id="p_tag" placeholder="P009"><label class="l">${t('product_name')}</label><input id="p_name">
+      <div class="row" style="margin-top:12px"><button class="primary" id="p_go">${t('create')}</button></div><div class="muted" style="margin-top:8px;font-size:12px">${t('new_product_help')}</div></div>`;
+    $('#p_go').onclick = async () => {
+      const tagg = $('#p_tag').value.trim(); if (!tagg) { $('#p_tag').focus(); return; }
+      await api(`/api/shops/${encodeURIComponent(s0.id)}/products`, { method: 'POST', body: { tagg, produkt: $('#p_name').value.trim() } });
+      await refreshData(); pick(s0.id, ''); location.hash = '#hq';
     };
     return;
   }
   const mcpUrl = s.bas_url.replace(/\/$/, '') + '/mcp';
   $('#content').innerHTML = `<h2>${t('nav.keys')}</h2><div class="grid2">
     <div class="card"><h3>${t('keys')}</h3><table>${Object.entries(s.nycklar).map(([k, v]) => `<tr><td>${v.namn}<br><span class="muted" style="font-size:11px">${k}</span></td><td><span class="badge ${v.satt ? 'approved' : ''}">${v.satt ? t('key_set') : t('key_missing')}</span></td><td><input data-k="${k}" type="password" placeholder="${t('key_value')}"></td><td><button data-ks="${k}">${t('save')}</button></td></tr>`).join('')}</table><div class="muted" style="font-size:12px;margin-top:8px">${t('keys_help')}</div></div>
-    <div class="card"><h3>Brands</h3><table>${BRANDS.map(b => `<tr><td><span style="background:${hue(b.tagg)};width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:10px;color:#fff;margin-right:6px">${initials(b.namn)}</span><b>${esc(b.namn)}</b> <span class="muted">${b.tagg}</span></td><td class="muted">${b.batcher.video} video · ${b.batcher.static} static</td><td>${b.profil ? `<a href="#knowledge/products/${b.tagg}">${t('brand_profile')}</a>` : `<a href="#knowledge/products/${b.tagg}">${t('create_profile')}</a>`}</td></tr>`).join('')}</table><div class="row" style="margin-top:10px"><a href="#keys/new"><button class="primary">＋ ${t('new_brand')}</button></a></div></div>
+    <div class="card"><h3>Brands</h3><table>${BRANDS.map(b => `<tr><td><span style="background:${hue(b.tagg)};width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:10px;color:#fff;margin-right:6px">${initials(b.namn)}</span><b>${esc((shopOf(b.tagg) || { namn: t('no_brand') }).namn)}</b> <span class="muted">${esc(prodName(b.tagg))}</span></td><td class="muted">${b.batcher.video} video · ${b.batcher.static} static</td><td>${b.profil ? `<a href="#knowledge/products/${b.tagg}">${t('brand_profile')}</a>` : `<a href="#knowledge/products/${b.tagg}">${t('create_profile')}</a>`}</td></tr>`).join('')}</table><div class="row" style="margin-top:10px"><a href="#keys/new"><button class="primary">＋ ${t('new_brand')}</button></a></div></div>
     <div class="card"><h3>${t('credits')}</h3><pre id="credits">…</pre></div>
     <div class="card"><h3>${t('mcp')}</h3><div class="muted">${t('mcp_help_short')}</div><pre>${mcpUrl}?token=&lt;din token&gt;</pre><div class="row"><a href="#settings"><button>${t('settings')} →</button></a></div></div></div>`;
   $$('[data-ks]').forEach(b => b.onclick = async () => { await api('/api/keys', { method: 'PUT', body: { namn: b.dataset.ks, varde: document.querySelector(`[data-k="${b.dataset.ks}"]`).value } }); toast(t('saved')); keysView(); creditLines(); });
@@ -437,7 +486,7 @@ async function knowledgeView() {
 let CTHREAD = localStorage.cthread || '', CWATCH = null;
 const cstore = () => JSON.parse(localStorage.cmsgs || '{}');
 function claudeSys(text) { const m = cstore(); (m[CTHREAD || '_'] = m[CTHREAD || '_'] || []).push({ who: 'sys', text }); localStorage.cmsgs = JSON.stringify(m); renderClaude(); }
-function claudeCtx() { const [root, a, b, c] = location.hash.split('/'); $('#cctx').textContent = c ? `${t('context')}: ${c}` : BRAND ? `${t('context')}: ${BRAND}` : ''; }
+function claudeCtx() { const [root, a, b, c] = location.hash.split('/'); $('#cctx').textContent = c ? `${t('context')}: ${c}` : BRAND || SHOP ? `${t('context')}: ${brandLabel()}` : ''; }
 async function renderClaude() {
   const ts = await api('/api/tasks').catch(() => []);
   const sel = $('#cthread');
@@ -460,7 +509,7 @@ async function sendToClaude(text) {
   const m = cstore(); const key = CTHREAD || '_';
   (m[key] = m[key] || []).push({ who: 'me', text }); localStorage.cmsgs = JSON.stringify(m);
   $('#ctext').value = ''; renderClaude();
-  const body = { uppgift: (BRAND && !c ? `[Brand ${BRAND}] ` : '') + text, kod: c || '', lab, modell: (SETTINGS && SETTINGS.modeller.agent.model) || 'opus', godkann_kostnad: $('#ccost').checked, fortsatt: CTHREAD };
+  const body = { uppgift: (!c && (BRAND || SHOP) ? `[Brand ${[SHOP, BRAND || shopTags().join(', ')].filter(Boolean).join(': ')}] ` : '') + text, kod: c || '', lab, modell: (SETTINGS && SETTINGS.modeller.agent.model) || 'opus', godkann_kostnad: $('#ccost').checked, fortsatt: CTHREAD };
   const r = await api('/api/tasks', { method: 'POST', body });
   if (!CTHREAD) { const mm = cstore(); mm[r.id] = mm._ || []; delete mm._; localStorage.cmsgs = JSON.stringify(mm); CTHREAD = r.id; localStorage.cthread = r.id; }
   $('#ccost').checked = false;
